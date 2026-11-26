@@ -1,0 +1,42 @@
+[package]
+name = "ugv_backend"
+version = "0.1.0"
+edition = "2021"
+description = "UGV-803 C2 backend: 1080p30 low-latency UDP/WebRTC camera streaming + telemetry/command link"
+default-run = "ugv_backend"
+
+# stand-alone crate (not part of the UI crate in the parent folder)
+[workspace]
+
+[[bin]]
+name = "ugv_backend"
+path = "src/main.rs"
+
+[[bin]]
+name = "telemetry_sender"
+path = "src/bin/telemetry_sender.rs"
+
+[dependencies]
+webrtc = "0.21"
+rtc = "0.21"
+async-trait = "0.1"
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+bytes = "1"
+libc = "0.2"
+futures-util = "0.3"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = "0.6"
+tokio = { version = "1", features = ["full"] }
+toml = "0.9"
+tower-http = { version = "0.6", features = ["cors", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4

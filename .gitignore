@@ -1,0 +1,12 @@
+# build output (dx, cargo, gradle) - rebuilt by ./run.sh and android/build_apk.sh
+/target
+/backend/target
+# built APK + its version sidecar (served on :7600, not versioned)
+/dist
+
+# local files
+*.log
+nohup.out
+.DS_Store
+.idea/
+.claude/settings.local.json

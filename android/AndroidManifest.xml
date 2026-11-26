@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  UGV C2 console - Android manifest (used verbatim by dx: Dioxus.toml -> android_manifest).
+
+  Differences from the dx default, all needed in the field:
+   * configChanges lists EVERY configuration change. The Rust/wry UI lives for the life of the
+     process and cannot survive Android re-creating the activity; with the default list a carrier
+     (MCC/MNC) update, dark-mode toggle, font-size or density change closed the app.
+   * No networkSecurityConfig: the dx default allows cleartext only to 127.0.0.1, and its presence
+     makes Android ignore usesCleartextTraffic. The C2 backend is plain http/ws on the radio LAN.
+   * adjustResize: the on-screen keyboard must not cover the backend-address field.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application android:hasCode="true" android:icon="@mipmap/ic_launcher"
+        android:extractNativeLibs="true"
+        android:allowNativeHeapPointerTagging="false"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
+        <activity
+            android:name="dev.dioxus.main.MainActivity"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="true"
+            android:label="@string/app_name">
+            <meta-data android:name="android.app.lib_name" android:value="main" />
+            <meta-data android:name="android.app.func_name" android:value="ANativeActivity_onCreate" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -1,0 +1,92 @@
+# ============================================================================
+#  UGV-803 C2 backend - configuration
+#  Run:  ./run.sh in the repo root, or cargo run --release in backend/
+#        (relative paths below are relative to backend/)
+# ============================================================================
+
+[server]
+http_bind  = "0.0.0.0:8088"
+# Serve the built UI from the backend too (one URL for the tablet).
+# ./run.sh rebuilds it when the console sources change (dx build --platform web --release).
+static_dir = "../target/dx/ugv_c2/release/web/public"
+
+[portal]
+# APK download page: phones/tablets on this network open http://<laptop-ip>:7600
+enabled = true
+bind    = "0.0.0.0:7600"
+apk     = "../dist/ugv-c2.apk"
+
+[webrtc]
+# Media = UDP only. Open this window on the radio / firewall.
+udp_port_min = 50000
+udp_port_max = 50200
+# advertise_ip = "192.168.100.10"   # set when the tablet reaches this box via NAT / VPN / radio gateway
+allow_loopback = true
+# Link-loss detection: ICE marks the media path dead after this much silence.
+ice_disconnected_ms = 2000
+ice_failed_ms       = 6000
+ice_keepalive_ms    = 400
+
+[telemetry]
+udp_bind         = "0.0.0.0:14560"      # vehicle  -> backend  (JSON datagrams)
+# vehicle_cmd_addr = "192.168.100.2:14561"  # backend -> vehicle (commands + heartbeat)
+hz               = 10
+heartbeat_hz     = 5
+simulate         = true                 # fall back to a simulator when the vehicle is silent
+stale_ms         = 2000
+
+# ----------------------------------------------------------------------------
+#  Cameras - selected by USB SERIAL NUMBER (survives re-plugging, port changes and
+#  /dev/videoN renumbering). Find serials with:
+#    for d in /sys/class/video4linux/video*; do echo "$d $(cat $d/name) serial=$(cat $(readlink -f $d/device)/../serial 2>/dev/null)"; done
+#
+#  CAM 1  Orbbec Femto Bolt CL8F25300W8  colour (USB interface 0)  MJPEG 1920x1080 @ 30
+#  CAM 2  Orbbec Femto Bolt CL8F25300N3  colour (USB interface 0)  MJPEG 1920x1080 @ 30
+#  CAM 3  no camera assigned yet -> the console shows CAMERA DISCONNECTED for it
+#
+#  A channel whose camera is unplugged shows CAMERA DISCONNECTED in every console within ~1 s
+#  and comes back by itself when the camera is plugged in again.
+# ----------------------------------------------------------------------------
+[[camera]]
+id = 0
+name = "CAM 1"
+role = "FRONT EO"
+usb_serial = "CL8F25300W8"
+usb_interface = 0            # Femto Bolt: 0 = colour, 2 = depth
+input_format = "mjpeg"
+size = "1920x1080"
+fps = 30
+bitrate_kbps = 4500
+gop = 30
+
+[[camera]]
+id = 1
+name = "CAM 2"
+role = "MAST PTZ"
+usb_serial = "CL8F25300N3"
+usb_interface = 0
+input_format = "mjpeg"
+size = "1920x1080"
+fps = 30
+bitrate_kbps = 4500
+gop = 30
+
+[[camera]]
+id = 2
+name = "CAM 3"
+role = "REAR"
+# Third Orbbec: put its serial here, e.g.
+# usb_serial = "CL8F2530XXXX"
+input_format = "mjpeg"
+size = "1920x1080"
+fps = 30
+bitrate_kbps = 4500
+gop = 30
+
+# ---- other encoder examples ------------------------------------------------
+# encoder = "nvenc"   # NVIDIA GPU
+# encoder = "vaapi"   # Intel/AMD iGPU
+# encoder = "qsv"     # Intel Quick Sync
+# cmd = "gst-launch-1.0 v4l2src ... ! rtph264pay pt=96 config-interval=1 ! udpsink host=127.0.0.1 port={rtp_port}"
+# spawn = false       # run your own encoder, backend only ingests RTP on 127.0.0.1:rtp_port
+# test_pattern = true # no camera: synthetic 1080p30 test card

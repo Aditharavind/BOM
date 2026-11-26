@@ -1,0 +1,239 @@
+//! `config.toml` model. Everything has a sane default so a minimal file works.
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerCfg,
+    pub webrtc: WebrtcCfg,
+    pub telemetry: TelemetryCfg,
+    pub portal: PortalCfg,
+    #[serde(rename = "camera")]
+    pub cameras: Vec<CameraCfg>,
+}
+
+impl Config {
+    pub fn load(path: &str) -> Result<Self> {
+        let txt = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+        toml::from_str(&txt).with_context(|| format!("parsing {path}"))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ServerCfg {
+    /// HTTP signalling + WebSocket + (optional) static UI.
+    pub http_bind: String,
+    /// Directory of the built web UI to serve (e.g. dx release output).
+    pub static_dir: Option<String>,
+}
+impl Default for ServerCfg {
+    fn default() -> Self {
+        Self { http_bind: "0.0.0.0:8088".into(), static_dir: None }
+    }
+}
+
+/// APK download page for phones/tablets on the same network.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct PortalCfg {
+    pub enabled: bool,
+    pub bind: String,
+    /// The APK to hand out (copied there by android/build_apk.sh).
+    pub apk: String,
+}
+impl Default for PortalCfg {
+    fn default() -> Self {
+        Self { enabled: true, bind: "0.0.0.0:7600".into(), apk: "../dist/ugv-c2.apk".into() }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct WebrtcCfg {
+    /// Local interface to bind media sockets on. `0.0.0.0` = every non-loopback interface.
+    pub bind_ip: String,
+    /// Fixed UDP port window for media (open this range on the radio/firewall).
+    pub udp_port_min: u16,
+    pub udp_port_max: u16,
+    /// If set, advertise this IP instead of the interface IP (NAT / VPN / radio gateway).
+    pub advertise_ip: Option<String>,
+    /// Allow 127.0.0.1 candidates (same-machine testing).
+    pub allow_loopback: bool,
+    /// ICE liveness: media path considered *disconnected* / *failed* after this long without traffic.
+    pub ice_disconnected_ms: u64,
+    pub ice_failed_ms: u64,
+    pub ice_keepalive_ms: u64,
+}
+impl Default for WebrtcCfg {
+    fn default() -> Self {
+        Self {
+            bind_ip: "0.0.0.0".into(),
+            udp_port_min: 50000,
+            udp_port_max: 50200,
+            advertise_ip: None,
+            allow_loopback: true,
+            ice_disconnected_ms: 2000,
+            ice_failed_ms: 6000,
+            ice_keepalive_ms: 400,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TelemetryCfg {
+    /// Vehicle -> backend: JSON datagrams (full or partial state) arrive here.
+    pub udp_bind: String,
+    /// Backend -> vehicle: commands + heartbeat are sent here (omit to disable).
+    pub vehicle_cmd_addr: Option<String>,
+    /// UI push rate.
+    pub hz: u32,
+    /// Heartbeat rate towards the vehicle while >=1 operator is connected.
+    pub heartbeat_hz: u32,
+    /// Generate simulated telemetry when the vehicle is silent.
+    pub simulate: bool,
+    /// Vehicle considered silent after this long.
+    pub stale_ms: u64,
+}
+impl Default for TelemetryCfg {
+    fn default() -> Self {
+        Self {
+            udp_bind: "0.0.0.0:14560".into(),
+            vehicle_cmd_addr: None,
+            hz: 10,
+            heartbeat_hz: 5,
+            simulate: true,
+            stale_ms: 2000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct CameraCfg {
+    pub id: usize,
+    pub name: String,
+    pub role: String,
+    pub enabled: bool,
+
+    /// Select the camera by USB serial number - the robust way: survives re-plugging, USB port
+    /// changes and /dev/videoN renumbering. (`v4l2-ctl --list-devices` + sysfs show serials.)
+    pub usb_serial: Option<String>,
+    /// USB interface of the wanted sensor on that device (Orbbec Femto Bolt: 0 = colour, 2 = depth).
+    pub usb_interface: u8,
+    /// Alternative: explicit V4L2 device path (e.g. `/dev/video8`).
+    /// NB: /dev/v4l/by-id links are NOT reliable for multi-sensor cameras - several interfaces
+    /// share one serial and the link can end up on the depth sensor after a re-plug.
+    pub device: Option<String>,
+    /// Camera pixel format: `mjpeg`, `yuyv422`, `uyvy422`, `h264` (camera-side encode, passthrough).
+    pub input_format: String,
+    pub size: String,
+    pub fps: u32,
+    /// Use ffmpeg `testsrc2` instead of a device (no camera needed).
+    pub test_pattern: bool,
+
+    /// Encoder: `x264` (CPU), `nvenc`, `vaapi`, `qsv`.
+    pub encoder: String,
+    pub bitrate_kbps: u32,
+    /// x264 preset (ultrafast..medium). Faster = lower latency/CPU, lower quality per bit.
+    pub preset: String,
+    /// Keyframe interval in frames (1 s at 30 fps). Smaller = faster recovery after loss.
+    pub gop: u32,
+    /// VBV buffer in ms of video (smaller = smoother on a radio link, less quality on scene cuts).
+    pub vbv_ms: u32,
+
+    /// Loopback RTP port the encoder sends to (the backend listens here).
+    pub rtp_port: u16,
+    /// Launch + supervise the encoder from the backend. Set false to run your own pipeline.
+    pub spawn: bool,
+    /// Fully custom shell command instead of the built-in ffmpeg one.
+    /// Must emit H.264 RTP (PT 96) to 127.0.0.1:{rtp_port}.
+    pub cmd: Option<String>,
+}
+impl Default for CameraCfg {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: "CAM".into(),
+            role: "".into(),
+            enabled: true,
+            usb_serial: None,
+            usb_interface: 0,
+            device: None,
+            input_format: "mjpeg".into(),
+            size: "1920x1080".into(),
+            fps: 30,
+            test_pattern: false,
+            encoder: "x264".into(),
+            bitrate_kbps: 4000,
+            preset: "veryfast".into(),
+            gop: 30,
+            vbv_ms: 130,
+            rtp_port: 0,
+            spawn: true,
+            cmd: None,
+        }
+    }
+}
+
+impl CameraCfg {
+    pub fn rtp_port(&self) -> u16 {
+        if self.rtp_port != 0 { self.rtp_port } else { 5004 + 2 * self.id as u16 }
+    }
+
+    /// Is any video source assigned to this channel?
+    pub fn has_source(&self) -> bool {
+        self.test_pattern || self.usb_serial.is_some() || self.device.is_some()
+    }
+
+    /// Current V4L2 node of this camera, or None if it is not plugged in (re-evaluated every start).
+    pub fn resolve_device(&self) -> Option<String> {
+        if let Some(serial) = &self.usb_serial {
+            return find_v4l_by_serial(serial, self.usb_interface);
+        }
+        let dev = self.device.as_ref()?;
+        std::path::Path::new(dev).exists().then(|| dev.clone())
+    }
+
+    /// What is plugged in where, for messages: "Orbbec CL8F25300W8 (USB if 0)" / "/dev/video8".
+    pub fn source_label(&self) -> String {
+        match (&self.usb_serial, &self.device) {
+            (Some(s), _) => format!("USB serial {s}, interface {}", self.usb_interface),
+            (None, Some(d)) => d.clone(),
+            _ if self.test_pattern => "test pattern".into(),
+            _ => "no camera assigned".into(),
+        }
+    }
+}
+
+fn read_trim(p: std::path::PathBuf) -> Option<String> {
+    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+}
+
+/// sysfs walk: /sys/class/video4linux/videoN -> capture node (index 0) whose USB interface number
+/// and parent device serial match. Lowest videoN wins.
+pub fn find_v4l_by_serial(serial: &str, iface: u8) -> Option<String> {
+    let mut hits: Vec<(u32, String)> = Vec::new();
+    for e in std::fs::read_dir("/sys/class/video4linux").ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(num) = name.strip_prefix("video").and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let base = e.path();
+        if read_trim(base.join("index")).as_deref() != Some("0") {
+            continue; // index 1 = metadata node
+        }
+        let Ok(intf) = std::fs::canonicalize(base.join("device")) else { continue };
+        let ifnum = read_trim(intf.join("bInterfaceNumber")).and_then(|s| u8::from_str_radix(&s, 16).ok());
+        if ifnum != Some(iface) {
+            continue;
+        }
+        let Some(usb) = intf.parent() else { continue };
+        if read_trim(usb.join("serial")).as_deref() == Some(serial) {
+            hits.push((num, format!("/dev/{name}")));
+        }
+    }
+    hits.sort();
+    hits.into_iter().next().map(|h| h.1)
+}
