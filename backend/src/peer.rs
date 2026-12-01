@@ -39,7 +39,38 @@ pub struct PeerHub {
     cfg: WebrtcCfg,
     next_id: AtomicU64,
     next_port: AtomicU16,
-    peers: Mutex<HashMap<u64, Arc<dyn PeerConnection>>>,
+    peers: Mutex<HashMap<u64, Session>>,
+}
+
+/// One viewer session = one WebRTC PeerConnection = one camera stream to one client.
+/// Any number of clients may watch the same camera at once (each gets its own session).
+struct Session {
+    pc: Arc<dyn PeerConnection>,
+    cam: usize,
+    cam_name: String,
+    client_ip: IpAddr,
+    client: String,
+    created_ms: u64,
+    state: Arc<Mutex<String>>,
+}
+
+/// `GET /api/sessions` entry.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct SessionInfo {
+    /// Session id (returned by `POST /api/cam/{id}/offer`).
+    pub id: u64,
+    /// Camera id.
+    pub cam: usize,
+    pub camera_name: String,
+    /// Viewer address.
+    pub client_ip: String,
+    /// Viewer name given with `?client=` on the offer (e.g. "tablet-1"), else empty.
+    pub client: String,
+    /// Unix ms when the session was created.
+    pub created_ms: u64,
+    pub age_s: u64,
+    /// WebRTC connection state: new | connecting | connected | disconnected | failed | closed.
+    pub state: String,
 }
 
 struct Viewer {
@@ -52,6 +83,7 @@ struct Viewer {
     hub: Arc<PeerHub>,
     gather_tx: Sender<()>,
     fwd: Mutex<Option<JoinHandle<()>>>,
+    state: Arc<Mutex<String>>,
 }
 
 #[async_trait::async_trait]
@@ -64,6 +96,7 @@ impl PeerConnectionEventHandler for Viewer {
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         info!(cam = self.cam.cfg.id, viewer = self.id, "peer state: {state}");
+        *self.state.lock().unwrap() = state.to_string();
         match state {
             RTCPeerConnectionState::Connected => {
                 let mut f = self.fwd.lock().unwrap();
@@ -77,10 +110,10 @@ impl PeerConnectionEventHandler for Viewer {
                     h.abort();
                     self.cam.viewers.fetch_sub(1, Ordering::Relaxed);
                 }
-                let pc = self.hub.peers.lock().unwrap().remove(&self.id);
-                if let Some(pc) = pc {
+                let sess = self.hub.peers.lock().unwrap().remove(&self.id);
+                if let Some(sess) = sess {
                     tokio::spawn(async move {
-                        let _ = pc.close().await;
+                        let _ = sess.pc.close().await;
                     });
                 }
             }
@@ -170,6 +203,42 @@ impl PeerHub {
         self.peers.lock().unwrap().len()
     }
 
+    /// Every open viewer session, oldest first.
+    pub fn sessions(&self) -> Vec<SessionInfo> {
+        let now = crate::video::now_ms();
+        let mut v: Vec<SessionInfo> = self
+            .peers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, s)| SessionInfo {
+                id: *id,
+                cam: s.cam,
+                camera_name: s.cam_name.clone(),
+                client_ip: s.client_ip.to_string(),
+                client: s.client.clone(),
+                created_ms: s.created_ms,
+                age_s: now.saturating_sub(s.created_ms) / 1000,
+                state: s.state.lock().unwrap().clone(),
+            })
+            .collect();
+        v.sort_by_key(|s| s.id);
+        v
+    }
+
+    /// Close one session (kick a viewer). Returns false if there is no such session.
+    pub async fn close(&self, id: u64) -> bool {
+        let s = self.peers.lock().unwrap().remove(&id);
+        match s {
+            Some(s) => {
+                info!(session = id, cam = s.cam, client = %s.client_ip, "session closed by API");
+                let _ = s.pc.close().await;
+                true
+            }
+            None => false,
+        }
+    }
+
     fn pick_bind(&self) -> SocketAddr {
         let (lo, hi) = (self.cfg.udp_port_min, self.cfg.udp_port_max.max(self.cfg.udp_port_min));
         let span = (hi - lo) as u32 + 1;
@@ -180,7 +249,8 @@ impl PeerHub {
     }
 
     /// SDP offer (from the browser) -> SDP answer. Non-trickle: answer carries all candidates.
-    pub async fn answer(self: &Arc<Self>, cam: Arc<Camera>, mut offer: RTCSessionDescription, client_ip: IpAddr) -> Result<RTCSessionDescription> {
+    /// Returns the session id and the answer.
+    pub async fn answer(self: &Arc<Self>, cam: Arc<Camera>, mut offer: RTCSessionDescription, client_ip: IpAddr, client: String) -> Result<(u64, RTCSessionDescription)> {
         offer.sdp = unmask_mdns(&offer.sdp, client_ip);
         let make_se = || {
             let mut se = SettingEngineBuilder::new()
@@ -223,6 +293,7 @@ impl PeerHub {
         )));
 
         let pt = Arc::new(AtomicU8::new(102));
+        let state = Arc::new(Mutex::new("new".to_string()));
         let (gather_tx, mut gather_rx) = channel::<()>(1);
         let handler = Arc::new(Viewer {
             id,
@@ -233,6 +304,7 @@ impl PeerHub {
             hub: self.clone(),
             gather_tx,
             fwd: Mutex::new(None),
+            state: state.clone(),
         });
         let runtime = default_runtime().ok_or_else(|| anyhow!("no async runtime"))?;
 
@@ -293,8 +365,12 @@ impl PeerHub {
             warn!("answer SDP has no H264 rtpmap - browser did not accept H.264");
         }
 
-        self.peers.lock().unwrap().insert(id, pc);
-        Ok(local)
+        info!(session = id, cam = cam.cfg.id, client = %client_ip, name = %client, "viewer session opened");
+        self.peers.lock().unwrap().insert(
+            id,
+            Session { pc, cam: cam.cfg.id, cam_name: cam.cfg.name.clone(), client_ip, client, created_ms: crate::video::now_ms(), state },
+        );
+        Ok((id, local))
     }
 }
 

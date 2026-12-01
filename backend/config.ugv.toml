@@ -1,0 +1,84 @@
+# ============================================================================
+#  KAVACH backend - VEHICLE COMPUTER (ugv@192.168.0.130, ~/Adith/backend)
+#  Installed there as config.toml; runs as the systemd service `kavach-backend`.
+#    sudo systemctl status kavach-backend      journalctl -u kavach-backend -f
+# ============================================================================
+
+[server]
+http_bind = "0.0.0.0:8088"
+# the web console too: http://192.168.0.130:8088 in any browser (copied here by tools/deploy_ugv.sh)
+static_dir = "web"
+
+[portal]
+enabled = false             # the APK download page runs on the laptop, not on the vehicle
+
+[webrtc]
+udp_port_min = 50000
+udp_port_max = 50200
+# advertise_ip = "192.168.0.130"   # set when tablets reach the vehicle through NAT / a radio gateway
+ice_disconnected_ms = 2000
+ice_failed_ms       = 6000
+ice_keepalive_ms    = 400
+
+[telemetry]
+udp_bind  = "0.0.0.0:14560"           # vehicle software -> backend (JSON datagrams)
+# vehicle_cmd_addr = "127.0.0.1:14561"  # backend -> vehicle software (commands + 5 Hz heartbeat)
+hz           = 10
+heartbeat_hz = 5
+stale_ms     = 2000
+default_speed_limit = 50            # % at backend start (operators change it: WebSocket / API)
+
+# ----------------------------------------------------------------------------
+#  Cameras, selected by USB serial (+ interface + V4L2 node index). List what is plugged in:
+#    for d in /sys/class/video4linux/video*; do echo "$d $(cat $d/name) index=$(cat $d/index) serial=$(cat $(readlink -f $d/device)/../serial 2>/dev/null)"; done
+#
+#  ZED 2i  : UVC side-by-side stereo, YUYV only. On USB 2.0 (it is on a USB 2.0 hub now) the only
+#            mode is 1344x376 @ 15; on a USB 3 port it offers 2560x720 @ 30/60 and 3840x1080 @ 30
+#            -> change size/fps/bitrate below. The crop keeps the LEFT eye.
+#            NB: every ZED 2i reports the same USB serial (OV0001); with several ZEDs select them
+#            by USB port with `device = "/dev/v4l/by-path/...-video-index0"` instead.
+#  D405    : colour stream = V4L2 node index 4 (0 = depth, 2 = infrared), YUYV 1280x720 @ 30.
+# ----------------------------------------------------------------------------
+[logs]
+dir  = "logs"      # daily log files (30 kept); also GET /api/logs and the console's LOGS page
+ring = 5000        # lines kept in memory for the API
+
+[[camera]]
+id = 0
+name = "CAM 1"
+role = "FRONT ZED 2i"
+usb_serial = "OV0001"
+usb_interface = 0
+v4l_index = 0
+input_format = "yuyv422"
+size = "1344x376"
+fps = 15
+filter = "crop=iw/2:ih:0:0"
+bitrate_kbps = 1200
+gop = 15
+
+[[camera]]
+id = 1
+name = "CAM 2"
+role = "D405 260323071693"
+usb_serial = "260323071693"
+usb_interface = 0
+v4l_index = 4
+input_format = "yuyv422"
+size = "1280x720"
+fps = 30
+bitrate_kbps = 2500
+gop = 30
+
+[[camera]]
+id = 2
+name = "CAM 3"
+role = "D405 260323070282"
+usb_serial = "260323070282"
+usb_interface = 0
+v4l_index = 4
+input_format = "yuyv422"
+size = "1280x720"
+fps = 30
+bitrate_kbps = 2500
+gop = 30

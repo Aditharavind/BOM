@@ -27,6 +27,8 @@
       return `${x.protocol}//${x.hostname}${port ? ':' + port : ''}`;
     } catch (_) { return null; }
   }
+  // Name shown in the backend's /api/operators and /api/sessions lists.
+  const clientName = () => LS('c2_name') || (window.KavachHud ? 'kavach-tablet' : (/Android/i.test(navigator.userAgent) ? 'android' : 'browser'));
   const configured = () => normBase(new URLSearchParams(location.search).get('backend')) || normBase(LS('c2_backend'));
 
   const candidates = () => {
@@ -48,16 +50,16 @@
     try {
       const r = await fetch(base + '/api/health', { signal: ac.signal, cache: 'no-store' });
       clearTimeout(t);
-      if (!r.ok) return { ok: false, err: `${base} answered HTTP ${r.status} - not the C2 backend` };
+      if (!r.ok) return { ok: false, err: `${base} answered HTTP ${r.status} - not the KAVACH backend` };
       let j = null;
       try { j = await r.json(); } catch (_) {}
       // must really be the C2 backend, not some other web server / an SPA fallback page
       if (j && j.ok === true && Array.isArray(j.cameras)) return { ok: true };
-      return { ok: false, err: `${base} is reachable but is not the C2 backend` };
+      return { ok: false, err: `${base} is reachable but is not the KAVACH backend` };
     } catch (e) {
       clearTimeout(t);
       if (e && e.name === 'AbortError')
-        return { ok: false, err: `no answer from ${base} (timeout). Same Wi-Fi as the laptop? Laptop firewall must allow 8088/tcp.` };
+        return { ok: false, err: `no answer from ${base} (timeout). Same network as the backend? Its firewall must allow 8088/tcp.` };
       return { ok: false, err: `cannot reach ${base} (connection refused or blocked). Is the backend running? Firewall: allow 8088/tcp.` };
     }
   }
@@ -79,9 +81,9 @@
       if (c === want) why = r.err;            // only the operator's own setting deserves an error message
     }
     if (S.stopped || S.ws) return;
-    if (!base) { S.emit({ t: 'link', up: false, base: null, want: want || '', err: why }); return; }
+    if (!base) { S.emit({ t: 'link', up: false, base: null, want: want || '', err: why || 'no KAVACH backend found on this network - set its address in Settings' }); return; }
     S.base = base;
-    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/ws');
+    const ws = new WebSocket(base.replace(/^http/, 'ws') + '/ws?client=' + encodeURIComponent(clientName()));
     S.ws = ws;
     ws.onopen = () => S.emit({ t: 'link', up: true, base, want: want || '', err: '' });
     // backend frames carry `type`; link-layer events carry `t` -> normalise to `t`
@@ -143,12 +145,18 @@
       };
       await pc.setLocalDescription(await pc.createOffer());
       await waitIce(pc, 1200);
-      const r = await fetch(`${base}/api/cam/${i}/offer`, {
+      const r = await fetch(`${base}/api/cam/${i}/offer?client=${encodeURIComponent(clientName())}`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify(pc.localDescription),
       });
-      if (!r.ok) throw new Error(await r.text());
-      await pc.setRemoteDescription(await r.json());
+      if (!r.ok) {
+        const txt = await r.text(); let msg = txt;
+        try { msg = JSON.parse(txt).error || txt; } catch (_) {}
+        throw new Error(msg);
+      }
+      const ans = await r.json();
+      rec.session = ans.session_id;
+      await pc.setRemoteDescription({ type: ans.type, sdp: ans.sdp });
     } catch (err) {
       console.warn('cam', i, err);
       dropCam(i, 'down', 'signalling failed: ' + (err && err.message ? err.message : err));
@@ -160,9 +168,9 @@
     delete S.pcs[i]; rec.closed = true;
     try { rec.pc && rec.pc.close(); } catch (_) {}
     const v = vid(i); if (v) { try { v.srcObject = null; } catch (_) {} }
-    S.emit({ t: 'cam', id: i, state: state || 'sim', err: err || '' });
+    S.emit({ t: 'cam', id: i, state: state || 'idle', err: err || '' });
   }
-  function closeAllCams() { Object.keys(S.pcs).forEach((i) => dropCam(+i, 'sim')); }
+  function closeAllCams() { Object.keys(S.pcs).forEach((i) => dropCam(+i, 'idle')); }
 
   async function pollStats() {
     for (const [k, rec] of Object.entries(S.pcs)) {
@@ -202,7 +210,7 @@
     for (let i = 0; i < 3; i++) {
       const want = !!S.base && visible(i) && camOk(i);
       if (want && !S.pcs[i]) connectCam(i);
-      if (!want && S.pcs[i]) dropCam(i, 'sim');
+      if (!want && S.pcs[i]) dropCam(i, 'idle');
     }
   }
 
@@ -238,11 +246,22 @@
       }
       return o;
     },
+    /** backend log backlog -> {t:'logs_backlog', entries:[…]} */
+    logsBacklog: async (limit) => {
+      if (!S.base) return;
+      try {
+        const j = await (await fetch(`${S.base}/api/logs?limit=${limit || 1000}`, { cache: 'no-store' })).json();
+        S.emit({ t: 'logs_backlog', entries: j.entries || [] });
+      } catch (_) {}
+    },
+    base: () => S.base,
     health: async () => { if (!S.base) return null; try { return await (await fetch(S.base + '/api/health')).json(); } catch (_) { return null; } },
   };
 
   // start
   S.emit = (m) => dioxus.send(m);
+  // KAVACH Android app: the operator HUD engine (USB board + controller) pushes its state here.
+  window.__kvPush = (o) => { try { S.emit(Object.assign({ t: 'hud' }, typeof o === 'string' ? JSON.parse(o) : o)); } catch (_) {} };
   S.emit({ t: 'prefs', theme: LS('c2_theme'), backend: normBase(LS('c2_backend')) || '' });
   S.timers.push(setInterval(tick, 1000), setInterval(pollStats, 1000));
   tick();

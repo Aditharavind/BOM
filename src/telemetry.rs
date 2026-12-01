@@ -1,141 +1,75 @@
 //! Telemetry model (wire format shared with `backend/src/telemetry.rs`).
-//!
-//! `Telemetry::step()` currently *simulates* the vehicle. To go live, replace
-//! the body of the ticker in `main.rs` with a WebSocket / MAVLink / ROS-bridge
-//! reader that fills the same struct - the UI only reads from `Telemetry`.
+//! Every field is optional: `None` = the vehicle has never reported it -> shown as "—".
+//! Nothing here is ever simulated.
 
 use serde::Deserialize;
 
-#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Telemetry {
-    /// Local UI tick counter (not on the wire).
-    #[serde(skip)]
-    pub tick: u64,
-
-    // Navigation
-    pub lat: f64,
-    pub lon: f64,
-    pub fix: String,
-    pub sats: u8,
-
-    // Link
-    pub rf_dbm: f64,
-    pub data_mbps: f64,
-
-    // Attitude (deg)
-    pub pitch: f64,
-    pub roll: f64,
-    pub yaw: f64,
-
-    // Thermal
-    pub core_temp: f64,
-    pub drive_temp: f64,
-
-    // Time counters (seconds)
-    pub uptime_s: u64,
-    pub total_s: u64,
-
-    // Power (%)
-    pub batt_main: f64,
-    pub batt_gcs: f64,
-
-    // Motion
-    pub speed_kmh: f64,
-
-    // Mast / optics (operator controlled)
-    pub mast_az: f64,
-    pub mast_el: f64,
-    pub zoom: f64,
-    pub lrf_m: f64,
-
-    // Vehicle-side flags
-    pub estop: bool,
-    pub mode: String,
-}
-
-impl Default for Telemetry {
-    fn default() -> Self {
-        Self {
-            tick: 0,
-            lat: 12.9718,
-            lon: 77.5947,
-            fix: "NAVIC + RTK FIX".to_string(),
-            sats: 14,
-            rf_dbm: -72.0,
-            data_mbps: 8.4,
-            pitch: 2.3,
-            roll: -0.9,
-            yaw: 50.0,
-            core_temp: 42.8,
-            drive_temp: 46.1,
-            uptime_s: 2 * 3600 + 15 * 60 + 41,
-            total_s: 17 * 3600 + 26 * 60 + 8,
-            batt_main: 87.0,
-            batt_gcs: 92.0,
-            speed_kmh: 4.2,
-            mast_az: 14.0,
-            mast_el: -6.0,
-            zoom: 4.0,
-            lrf_m: 142.0,
-            estop: false,
-            mode: "recon".to_string(),
-        }
-    }
-}
-
-/// Cheap deterministic noise in [-1, 1] (no `rand` dependency -> tiny WASM).
-fn noise(seed: u64) -> f64 {
-    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    x ^= x >> 33;
-    ((x % 20001) as f64 / 10000.0) - 1.0
+    // satellite / navigation
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub alt_m: Option<f64>,
+    pub fix: Option<String>,
+    pub sats: Option<u32>,
+    pub hdop: Option<f64>,
+    pub speed_kmh: Option<f64>,
+    pub yaw: Option<f64>,
+    pub pitch: Option<f64>,
+    pub roll: Option<f64>,
+    // signal
+    pub rf_dbm: Option<f64>,
+    pub snr_db: Option<f64>,
+    pub link_quality: Option<f64>,
+    pub data_mbps: Option<f64>,
+    pub latency_ms: Option<f64>,
+    pub packet_loss_pct: Option<f64>,
+    // power
+    pub batt_main: Option<f64>,
+    pub batt_v: Option<f64>,
+    pub batt_a: Option<f64>,
+    pub power_w: Option<f64>,
+    pub runtime_min: Option<f64>,
+    pub batt_gcs: Option<f64>,
+    // thermal
+    pub core_temp: Option<f64>,
+    pub drive_temp: Option<f64>,
+    pub motor_l_temp: Option<f64>,
+    pub motor_r_temp: Option<f64>,
+    pub batt_temp: Option<f64>,
+    pub ambient_temp: Option<f64>,
+    // mast / payload
+    pub mast_az: Option<f64>,
+    pub mast_el: Option<f64>,
+    pub zoom: Option<f64>,
+    pub lrf_m: Option<f64>,
+    // status
+    pub uptime_s: Option<u64>,
+    pub total_s: Option<u64>,
+    pub estop: Option<bool>,
+    pub mode: Option<String>,
 }
 
 impl Telemetry {
-    /// Advance the simulation by one 250 ms step.
-    pub fn step(&mut self) {
-        self.tick += 1;
-        let t = self.tick as f64 * 0.25;
-        let n = |k: u64| noise(self.tick.wrapping_mul(31).wrapping_add(k));
-
-        if self.tick % 4 == 0 {
-            self.uptime_s += 1;
-            self.total_s += 1;
-        }
-
-        self.lat = 12.9718 + 0.000_002 * self.tick as f64 * 0.1 + 0.000_01 * n(1);
-        self.lon = 77.5947 + 0.000_003 * self.tick as f64 * 0.1 + 0.000_01 * n(2);
-        self.sats = (14.0 + 1.2 * (t / 11.0).sin()).round() as u8;
-
-        self.rf_dbm = -72.0 + 4.0 * (t / 9.0).sin() + 1.5 * n(3);
-        self.data_mbps = (8.4 + 1.1 * (t / 6.0).sin() + 0.3 * n(4)).max(0.1);
-
-        self.pitch = 2.3 + 0.6 * (t / 3.0).sin() + 0.1 * n(5);
-        self.roll = -0.9 + 0.5 * (t / 4.0).cos() + 0.1 * n(6);
-        self.yaw = (50.0 + 2.0 * (t / 7.0).sin() + 0.2 * n(7)).rem_euclid(360.0);
-
-        self.core_temp = 42.8 + 0.7 * (t / 20.0).sin() + 0.05 * n(8);
-        self.drive_temp = 46.1 + 0.9 * (t / 17.0).sin() + 0.05 * n(9);
-
-        self.batt_main = (self.batt_main - 0.0002).max(0.0);
-        self.batt_gcs = (self.batt_gcs - 0.00008).max(0.0);
-
-        self.speed_kmh = (4.2 + 0.5 * (t / 5.0).sin() + 0.1 * n(10)).max(0.0);
-        self.lrf_m = (142.0 + 2.0 * (t / 5.0).sin()).round();
-    }
-
     pub fn rf_bars(&self) -> u8 {
         match self.rf_dbm {
-            d if d > -55.0 => 5,
-            d if d > -75.0 => 4,
-            d if d > -85.0 => 3,
-            d if d > -95.0 => 2,
-            d if d > -105.0 => 1,
+            None => 0,
+            Some(d) if d > -55.0 => 5,
+            Some(d) if d > -75.0 => 4,
+            Some(d) if d > -85.0 => 3,
+            Some(d) if d > -95.0 => 2,
+            Some(d) if d > -105.0 => 1,
             _ => 0,
         }
     }
+}
+
+pub const DASH: &str = "\u{2014}";
+
+/// Format an optional value, "—" when unknown.
+pub fn opt<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
+    v.map(f).unwrap_or_else(|| DASH.to_string())
 }
 
 // ---------- formatting helpers ----------
@@ -177,26 +111,38 @@ pub fn fmt_latlon(lat: f64, lon: f64) -> String {
     )
 }
 
+pub fn fmt_pos(t: &Telemetry) -> String {
+    match (t.lat, t.lon) {
+        (Some(a), Some(b)) => fmt_latlon(a, b),
+        _ => DASH.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Exact shape the backend sends in `data`.
+    /// Exact shape the backend sends in `data` (nulls for fields never reported).
     #[test]
     fn parses_backend_wire_format() {
-        let j = r#"{"batt_gcs":92.0,"batt_main":17.98,"core_temp":42.3,"data_mbps":8.3,"drive_temp":45.2,"estop":false,
-            "fix":"RTK FLOAT","lat":12.9718,"lon":77.5947,"lrf_m":143.0,"mast_az":14.0,"mast_el":-6.0,"mode":"recon",
-            "pitch":2.36,"rf_dbm":-68.19,"roll":-0.37,"sats":14,"speed_kmh":4.46,"total_s":62827,"uptime_s":8200,"yaw":48.1,"zoom":4.0}"#;
+        let j = r#"{"lat":12.9718,"lon":77.5947,"alt_m":null,"fix":"RTK FLOAT","sats":14,"hdop":null,"speed_kmh":4.46,
+            "yaw":48.1,"pitch":2.36,"roll":-0.37,"rf_dbm":-68.19,"snr_db":null,"link_quality":null,"data_mbps":8.3,
+            "latency_ms":null,"packet_loss_pct":null,"batt_main":17.98,"batt_v":null,"batt_a":null,"power_w":null,
+            "runtime_min":null,"batt_gcs":92.0,"core_temp":42.3,"drive_temp":45.2,"motor_l_temp":null,"motor_r_temp":null,
+            "batt_temp":null,"ambient_temp":null,"mast_az":14.0,"mast_el":-6.0,"zoom":4.0,"lrf_m":143.0,
+            "uptime_s":8200,"total_s":62827,"estop":false,"mode":"recon"}"#;
         let t: Telemetry = serde_json::from_str(j).expect("backend payload must deserialize");
-        assert_eq!(t.fix, "RTK FLOAT");
-        assert_eq!(t.uptime_s, 8200);
-        assert!((t.rf_dbm + 68.19).abs() < 1e-9);
+        assert_eq!(t.fix.as_deref(), Some("RTK FLOAT"));
+        assert_eq!(t.uptime_s, Some(8200));
+        assert_eq!(t.alt_m, None);
+        assert!((t.rf_dbm.unwrap() + 68.19).abs() < 1e-9);
     }
 
     #[test]
-    fn partial_payload_keeps_defaults() {
+    fn missing_fields_are_unknown_not_invented() {
         let t: Telemetry = serde_json::from_str(r#"{"rf_dbm":-91}"#).unwrap();
-        assert_eq!(t.rf_dbm, -91.0);
-        assert_eq!(t.sats, 14);
+        assert_eq!(t.rf_dbm, Some(-91.0));
+        assert_eq!(t.sats, None);
+        assert_eq!(opt(t.sats, |s| format!("{s} SV")), DASH);
     }
 }

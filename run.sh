@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-#  VAJRA C2 ground station: build whatever changed, then run the backend.
+#  KAVACH C2 ground station: build whatever changed, then run the backend.
 #
 #  The backend runs the camera encoders and WebRTC video, the telemetry and
 #  command link, the web console (http://<laptop-ip>:8088) and the APK
@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND="$ROOT/backend"
 BIN="$BACKEND/target/release/ugv_backend"
 WEB="$ROOT/target/dx/ugv_c2/release/web/public"   # static_dir in backend/config.toml
-APK="$ROOT/dist/ugv-c2.apk"                         # [portal] apk in backend/config.toml
+APK="$ROOT/dist/kavach-c2.apk"                         # [portal] apk in backend/config.toml
 
 if [ -t 1 ]; then G=$'\e[1;32m' Y=$'\e[1;33m' R=$'\e[1;31m' N=$'\e[0m'; else G='' Y='' R='' N=''; fi
 say()  { printf '%s==>%s %s\n' "$G" "$N" "$*"; }

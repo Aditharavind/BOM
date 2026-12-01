@@ -14,7 +14,7 @@ static_dir = "../target/dx/ugv_c2/release/web/public"
 # APK download page: phones/tablets on this network open http://<laptop-ip>:7600
 enabled = true
 bind    = "0.0.0.0:7600"
-apk     = "../dist/ugv-c2.apk"
+apk     = "../dist/kavach-c2.apk"
 
 [webrtc]
 # Media = UDP only. Open this window on the radio / firewall.
@@ -32,8 +32,8 @@ udp_bind         = "0.0.0.0:14560"      # vehicle  -> backend  (JSON datagrams)
 # vehicle_cmd_addr = "192.168.100.2:14561"  # backend -> vehicle (commands + heartbeat)
 hz               = 10
 heartbeat_hz     = 5
-simulate         = true                 # fall back to a simulator when the vehicle is silent
 stale_ms         = 2000
+default_speed_limit = 50            # % at backend start (operators change it: WebSocket / API)
 
 # ----------------------------------------------------------------------------
 #  Cameras - selected by USB SERIAL NUMBER (survives re-plugging, port changes and
@@ -47,6 +47,10 @@ stale_ms         = 2000
 #  A channel whose camera is unplugged shows CAMERA DISCONNECTED in every console within ~1 s
 #  and comes back by itself when the camera is plugged in again.
 # ----------------------------------------------------------------------------
+[logs]
+dir  = "logs"      # daily log files (30 kept); also GET /api/logs and the console's LOGS page
+ring = 5000        # lines kept in memory for the API
+
 [[camera]]
 id = 0
 name = "CAM 1"

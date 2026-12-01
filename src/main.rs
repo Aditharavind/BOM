@@ -1,13 +1,15 @@
 mod components;
+mod hud;
 mod platform;
 mod state;
 mod telemetry;
 
-use components::{CamerasPanel, EstopOverlay, Footer, Header, PhoneTabs, SettingsDialog, TelemetryPanel};
+use components::{CamerasPanel, EstopOverlay, Footer, Header, LogsPage, PhoneTabs, Rail, SettingsDialog, SystemPage, TelemetryPanel};
 use dioxus::prelude::*;
 pub use state::*;
 
 const MAIN_CSS: Asset = asset!("/assets/main.css");
+const HUD_CSS: Asset = asset!("/assets/hud.css");
 const F_BARLOW_500: Asset = asset!("/assets/fonts/BarlowCondensed-500.woff2");
 const F_BARLOW_600: Asset = asset!("/assets/fonts/BarlowCondensed-600.woff2");
 const F_BARLOW_700: Asset = asset!("/assets/fonts/BarlowCondensed-700.woff2");
@@ -39,7 +41,8 @@ fn font_faces() -> String {
 fn App() -> Element {
     let state = use_context_provider(AppState::new);
 
-    // Link layer: backend discovery, telemetry WS, WebRTC video. Events arrive here.
+    // Link layer: backend discovery, WebSocket (telemetry / control / system / logs), WebRTC video,
+    // and the operator HUD engine of the Android app. Events arrive here.
     use_future(move || async move {
         let mut ev = document::eval(LINK_JS);
         while let Ok(v) = ev.recv::<serde_json::Value>().await {
@@ -47,25 +50,23 @@ fn App() -> Element {
         }
     });
 
-    // 4 Hz housekeeping. With no backend the console runs a local simulation so the UI is demo-able.
+    // 4 Hz housekeeping: clock / ages, RF trend (only from live vehicle data - never simulated).
     use_future(move || async move {
-        let mut telem = state.telem;
+        let mut tick = state.tick;
         let mut hist = state.rf_hist;
         let mut n = 0u32;
         loop {
             platform::sleep_ms(250).await;
             n = n.wrapping_add(1);
-            if (state.link)().up {
-                telem.write().tick += 1;
-            } else {
-                telem.write().step();
-            }
-            if n % 2 == 0 {
-                let rf = telem.read().rf_dbm as f32;
-                let mut h = hist.write();
-                h.push(rf);
-                if h.len() > 90 {
-                    h.remove(0);
+            tick += 1;
+            let live = state.conn() == Conn::Up && state.link.peek().source == "vehicle";
+            if n % 2 == 0 && live {
+                if let Some(rf) = state.telem.peek().rf_dbm {
+                    let mut h = hist.write();
+                    h.push(rf as f32);
+                    if h.len() > 90 {
+                        h.remove(0);
+                    }
                 }
             }
         }
@@ -75,21 +76,48 @@ fn App() -> Element {
         View::Cams => "cams",
         View::Telem => "telem",
     };
-    let cls = if (state.estop)() { "app estop" } else { "app" };
+    let page = (state.page)();
+    let cls = format!(
+        "app{}{}",
+        if (state.estop)() { " estop" } else { "" },
+        match state.conn() {
+            Conn::Lost => " stale",
+            Conn::NoLink | Conn::Starting => " nodata",
+            Conn::Up => "",
+        }
+    );
     let theme = (state.theme)().key();
+    let page_key = match page {
+        Page::Console => "console",
+        Page::Hud => "hud",
+        Page::System => "system",
+        Page::Logs => "logs",
+    };
 
     rsx! {
         document::Stylesheet { href: MAIN_CSS }
+        document::Stylesheet { href: HUD_CSS }
         document::Style { "{font_faces()}" }
-        div { class: "{cls}", "data-view": "{view}", "data-theme": "{theme}",
+        div { class: "{cls}", "data-view": "{view}", "data-page": "{page_key}", "data-theme": "{theme}",
             div { class: "classif", "RESTRICTED" }
             Header {}
             if (state.estop)() {
                 EstopOverlay {}
             }
-            main { class: "main",
-                CamerasPanel {}
-                TelemetryPanel {}
+            div { class: "body",
+                Rail {}
+                // The console stays mounted on every page so the camera <video> elements and their
+                // WebRTC sessions survive page switches (hidden pages stop streaming by themselves).
+                main { class: "main",
+                    CamerasPanel {}
+                    TelemetryPanel {}
+                }
+                match page {
+                    Page::Console => rsx! {},
+                    Page::Hud => rsx! { div { class: "page-host", hud::HudPage {} } },
+                    Page::System => rsx! { div { class: "page-host", SystemPage {} } },
+                    Page::Logs => rsx! { div { class: "page-host", LogsPage {} } },
+                }
             }
             PhoneTabs {}
             Footer {}
@@ -97,7 +125,7 @@ fn App() -> Element {
                 SettingsDialog {}
             }
             if let Some(msg) = (state.toast)() {
-                div { class: "toast", "{msg}" }
+                div { class: "toast", role: "status", aria_live: "polite", "{msg}" }
             }
         }
     }

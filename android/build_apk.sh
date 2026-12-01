@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-#  Build the UGV C2 console for Android and publish it to dist/ugv-c2.apk.
+#  Build the KAVACH C2 console for Android and publish it to dist/kavach-c2.apk.
 #  The backend serves that file on http://<laptop-ip>:7600 for phones/tablets.
 #
 #  Usage:   android/build_apk.sh                      # arm64 phones/tablets (default)
@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TARGET="${1:-aarch64-linux-android}"
-LABEL="VAJRA C2"                      # launcher name shown under the app icon
+LABEL="KAVACH C2"                     # launcher name shown under the app icon
 
 : "${ANDROID_HOME:=$HOME/Android/Sdk}"
 : "${ANDROID_NDK_HOME:=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)}"
@@ -49,8 +49,8 @@ sed -i "s|<string name=\"app_name\">[^<]*</string>|<string name=\"app_name\">$LA
 
 # 3) Publish
 mkdir -p dist
-OUT=dist/ugv-c2.apk
-[ "$TARGET" = "aarch64-linux-android" ] || OUT="dist/ugv-c2-${TARGET%%-*}.apk"
+OUT=dist/kavach-c2.apk
+[ "$TARGET" = "aarch64-linux-android" ] || OUT="dist/kavach-c2-${TARGET%%-*}.apk"
 cp "$APP/app/build/outputs/apk/debug/app-debug.apk" "$OUT"
 # version info for the download page (http://<laptop-ip>:7600)
 {

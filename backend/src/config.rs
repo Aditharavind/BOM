@@ -10,6 +10,7 @@ pub struct Config {
     pub webrtc: WebrtcCfg,
     pub telemetry: TelemetryCfg,
     pub portal: PortalCfg,
+    pub logs: LogsCfg,
     #[serde(rename = "camera")]
     pub cameras: Vec<CameraCfg>,
 }
@@ -46,7 +47,22 @@ pub struct PortalCfg {
 }
 impl Default for PortalCfg {
     fn default() -> Self {
-        Self { enabled: true, bind: "0.0.0.0:7600".into(), apk: "../dist/ugv-c2.apk".into() }
+        Self { enabled: true, bind: "0.0.0.0:7600".into(), apk: "../dist/kavach-c2.apk".into() }
+    }
+}
+
+/// Backend log files (`GET /api/logs`, console LOGS view).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LogsCfg {
+    /// Directory for the daily log files (relative to the working directory). 30 days are kept.
+    pub dir: String,
+    /// Lines kept in memory for the API / console.
+    pub ring: usize,
+}
+impl Default for LogsCfg {
+    fn default() -> Self {
+        Self { dir: "logs".into(), ring: 5000 }
     }
 }
 
@@ -93,10 +109,10 @@ pub struct TelemetryCfg {
     pub hz: u32,
     /// Heartbeat rate towards the vehicle while >=1 operator is connected.
     pub heartbeat_hz: u32,
-    /// Generate simulated telemetry when the vehicle is silent.
-    pub simulate: bool,
-    /// Vehicle considered silent after this long.
+    /// Vehicle considered silent after this long (its data is then shown frozen, never simulated).
     pub stale_ms: u64,
+    /// Speed limit at backend start, % (10-100).
+    pub default_speed_limit: i32,
 }
 impl Default for TelemetryCfg {
     fn default() -> Self {
@@ -105,8 +121,8 @@ impl Default for TelemetryCfg {
             vehicle_cmd_addr: None,
             hz: 10,
             heartbeat_hz: 5,
-            simulate: true,
             stale_ms: 2000,
+            default_speed_limit: 50,
         }
     }
 }
@@ -124,6 +140,9 @@ pub struct CameraCfg {
     pub usb_serial: Option<String>,
     /// USB interface of the wanted sensor on that device (Orbbec Femto Bolt: 0 = colour, 2 = depth).
     pub usb_interface: u8,
+    /// Which V4L2 node of that interface (sysfs `index`): 0 for most cameras; Intel RealSense
+    /// D4xx put several sensors on one interface (D405: 0 = depth, 2 = IR, 4 = colour).
+    pub v4l_index: u8,
     /// Alternative: explicit V4L2 device path (e.g. `/dev/video8`).
     /// NB: /dev/v4l/by-id links are NOT reliable for multi-sensor cameras - several interfaces
     /// share one serial and the link can end up on the depth sensor after a re-plug.
@@ -152,6 +171,9 @@ pub struct CameraCfg {
     /// Fully custom shell command instead of the built-in ffmpeg one.
     /// Must emit H.264 RTP (PT 96) to 127.0.0.1:{rtp_port}.
     pub cmd: Option<String>,
+    /// Extra ffmpeg video filter applied before encoding, e.g. `crop=iw/2:ih:0:0` to keep the
+    /// left eye of a side-by-side stereo camera (ZED).
+    pub filter: Option<String>,
 }
 impl Default for CameraCfg {
     fn default() -> Self {
@@ -162,6 +184,7 @@ impl Default for CameraCfg {
             enabled: true,
             usb_serial: None,
             usb_interface: 0,
+            v4l_index: 0,
             device: None,
             input_format: "mjpeg".into(),
             size: "1920x1080".into(),
@@ -175,6 +198,7 @@ impl Default for CameraCfg {
             rtp_port: 0,
             spawn: true,
             cmd: None,
+            filter: None,
         }
     }
 }
@@ -192,7 +216,7 @@ impl CameraCfg {
     /// Current V4L2 node of this camera, or None if it is not plugged in (re-evaluated every start).
     pub fn resolve_device(&self) -> Option<String> {
         if let Some(serial) = &self.usb_serial {
-            return find_v4l_by_serial(serial, self.usb_interface);
+            return find_v4l_by_serial(serial, self.usb_interface, self.v4l_index);
         }
         let dev = self.device.as_ref()?;
         std::path::Path::new(dev).exists().then(|| dev.clone())
@@ -201,7 +225,7 @@ impl CameraCfg {
     /// What is plugged in where, for messages: "Orbbec CL8F25300W8 (USB if 0)" / "/dev/video8".
     pub fn source_label(&self) -> String {
         match (&self.usb_serial, &self.device) {
-            (Some(s), _) => format!("USB serial {s}, interface {}", self.usb_interface),
+            (Some(s), _) => format!("USB serial {s}, interface {}, node {}", self.usb_interface, self.v4l_index),
             (None, Some(d)) => d.clone(),
             _ if self.test_pattern => "test pattern".into(),
             _ => "no camera assigned".into(),
@@ -213,16 +237,16 @@ fn read_trim(p: std::path::PathBuf) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
-/// sysfs walk: /sys/class/video4linux/videoN -> capture node (index 0) whose USB interface number
-/// and parent device serial match. Lowest videoN wins.
-pub fn find_v4l_by_serial(serial: &str, iface: u8) -> Option<String> {
+/// sysfs walk: /sys/class/video4linux/videoN -> capture node (sysfs `index` == `index`) whose USB
+/// interface number and parent device serial match. Lowest videoN wins.
+pub fn find_v4l_by_serial(serial: &str, iface: u8, index: u8) -> Option<String> {
     let mut hits: Vec<(u32, String)> = Vec::new();
     for e in std::fs::read_dir("/sys/class/video4linux").ok()?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(num) = name.strip_prefix("video").and_then(|n| n.parse::<u32>().ok()) else { continue };
         let base = e.path();
-        if read_trim(base.join("index")).as_deref() != Some("0") {
-            continue; // index 1 = metadata node
+        if read_trim(base.join("index")).and_then(|s| s.parse::<u8>().ok()) != Some(index) {
+            continue; // other sensor / metadata node of the same interface
         }
         let Ok(intf) = std::fs::canonicalize(base.join("device")) else { continue };
         let ifnum = read_trim(intf.join("bInterfaceNumber")).and_then(|s| u8::from_str_radix(&s, 16).ok());

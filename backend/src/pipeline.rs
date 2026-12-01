@@ -42,7 +42,11 @@ pub fn ffmpeg_args(c: &CameraCfg, device: Option<&str>) -> Vec<String> {
         }
     }
 
-    a.extend(["-an", "-vf", "format=yuv420p"].map(String::from));
+    let pre = c.filter.as_deref().map(|f| format!("{f},")).unwrap_or_default();
+    a.push("-an".into());
+    if c.encoder != "vaapi" {
+        a.extend(["-vf".into(), format!("{pre}format=yuv420p")]);
+    }
 
     // ---- encoder ----
     match c.encoder.as_str() {
@@ -50,10 +54,10 @@ pub fn ffmpeg_args(c: &CameraCfg, device: Option<&str>) -> Vec<String> {
             ["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-profile:v", "baseline",
              "-rc", "cbr", "-zerolatency", "1", "-bf", "0", "-forced-idr", "1"].map(String::from),
         ),
-        "vaapi" => a.extend(
-            ["-vaapi_device", "/dev/dri/renderD128", "-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi",
-             "-profile:v", "constrained_baseline", "-bf", "0"].map(String::from),
-        ),
+        "vaapi" => {
+            a.extend(["-vaapi_device".into(), "/dev/dri/renderD128".into(), "-vf".into(), format!("{pre}format=nv12,hwupload")]);
+            a.extend(["-c:v", "h264_vaapi", "-profile:v", "constrained_baseline", "-bf", "0"].map(String::from));
+        }
         "qsv" => a.extend(
             ["-c:v", "h264_qsv", "-preset", "veryfast", "-profile:v", "baseline", "-bf", "0", "-look_ahead", "0"]
                 .map(String::from),

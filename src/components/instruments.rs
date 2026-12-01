@@ -4,11 +4,11 @@ use dioxus::prelude::*;
 
 /// Artificial horizon.
 #[component]
-pub fn Attitude(pitch: f64, roll: f64) -> Element {
+pub fn Attitude(pitch: f64, roll: f64, #[props(default = true)] known: bool) -> Element {
     let tf = format!("rotate({:.1}) translate(0 {:.1})", -roll, pitch * 1.6);
     let ladder: Vec<f64> = [-20.0, -10.0, 10.0, 20.0].iter().map(|p: &f64| -p * 1.6).collect();
     rsx! {
-        div { class: "inst", title: "Attitude",
+        div { class: if known { "inst" } else { "inst unknown" }, title: if known { "Attitude" } else { "Attitude: no data" },
             svg { "viewBox": "-50 -50 100 100",
                 g { transform: "{tf}",
                     rect { x: "-160", y: "-320", width: "320", height: "320", fill: "#2b4b69" }
@@ -28,15 +28,15 @@ pub fn Attitude(pitch: f64, roll: f64) -> Element {
 
 /// Compass card: rotates under a fixed lubber line.
 #[component]
-pub fn Rose(yaw: f64) -> Element {
+pub fn Rose(yaw: f64, #[props(default = true)] known: bool) -> Element {
     let tf = format!("rotate({:.1})", -yaw);
     let ticks: Vec<(i32, f64)> = (0..36)
         .map(|k| (k * 10, if k % 3 == 0 { 7.0 } else { 3.5 }))
         .collect();
     let labels = [(0, "N"), (90, "E"), (180, "S"), (270, "W")];
-    let txt = format!("{:03.0}\u{00B0}", yaw);
+    let txt = if known { format!("{:03.0}\u{00B0}", yaw) } else { "\u{2014}".to_string() };
     rsx! {
-        div { class: "inst", title: "Heading",
+        div { class: if known { "inst" } else { "inst unknown" }, title: if known { "Heading" } else { "Heading: no data" },
             svg { "viewBox": "-50 -50 100 100",
                 circle { r: "47", class: "rose-bg" }
                 g { transform: "{tf}",

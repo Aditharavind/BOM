@@ -1,18 +1,19 @@
 [application]
-# Custom Android activity: allows the https UI to reach the http/ws backend, keeps screen on.
+# Custom Android activity: https UI -> http/ws backend, keeps the screen on, and runs the operator
+# HUD engine (USB serial board + controller, integrated from EOD_v1).
 android_main_activity = "android/MainActivity.kt"
 # Custom manifest (used verbatim): all configChanges + cleartext to the LAN backend. See the file.
 android_manifest = "android/AndroidManifest.xml"
 
 [web.app]
-title = "UGV-803 VAJRA // C2 CONSOLE"
+title = "KAVACH // UGV-803 C2 CONSOLE"
 
 [web.watcher]
 reload_html = true
 watch_path = ["src", "assets"]
 
 [bundle]
-identifier = "com.vajra.c2console"
+identifier = "com.kavach.c2console"
 publisher = "UGV-803 Project"
 
 [android]

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
 
-pub const APK_NAME: &str = "ugv-c2.apk";
+pub const APK_NAME: &str = "kavach-c2.apk";
 
 #[derive(Clone)]
 struct Portal {
@@ -57,7 +57,7 @@ async fn apk_info(path: &PathBuf) -> Option<(u64, String)> {
     Some((len, sha))
 }
 
-/// `dist/ugv-c2.apk.txt` (written by android/build_apk.sh): version=…, built=…, abi=…
+/// `dist/kavach-c2.apk.txt` (written by android/build_apk.sh): version=…, built=…, abi=…
 async fn apk_meta(path: &PathBuf) -> Vec<(String, String)> {
     let side = PathBuf::from(format!("{}.txt", path.display()));
     let Ok(txt) = tokio::fs::read_to_string(side).await else { return Vec::new() };
@@ -117,14 +117,14 @@ h2{{font-size:13px;letter-spacing:.18em;color:var(--dim);margin-top:16px;border-
 </style></head><body>
 <div class="cls">RESTRICTED</div>
 <div class="card">
-<h1>UGV-803 &ldquo;VAJRA&rdquo; C2 CONSOLE<small>ANDROID INSTALL &middot; PHONE / TABLET</small></h1>
+<h1>KAVACH &middot; UGV-803 C2 CONSOLE<small>ANDROID INSTALL &middot; PHONE / TABLET</small></h1>
 <div class="b">
 {status}
 {button}
 <h2>INSTALL</h2>
 <ol>
 <li>Tap <b>DOWNLOAD APK</b>. If Android asks, allow your browser to <b>install unknown apps</b>.</li>
-<li>Open the <b>VAJRA C2</b> app.</li>
+<li>Open the <b>KAVACH C2</b> app (uninstall the old VAJRA C2 app).</li>
 <li>Tap the <b>DATA</b> chip (or the gear) &rarr; <b>Backend address</b>: <code>{host}</code><br>(just the IP &mdash; http:// and port {port} are added) &rarr; <b>SAVE &amp; CONNECT</b>.<br>STATUS must turn <b>CONNECTED</b>; if not, it says why.</li>
 </ol>
 <h2>NO INSTALL NEEDED?</h2>

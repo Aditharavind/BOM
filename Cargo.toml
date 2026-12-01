@@ -1,8 +1,8 @@
 [package]
 name = "ugv_c2"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2021"
-description = "UGV-803 VAJRA C2 console - responsive tactical camera + telemetry UI"
+description = "KAVACH UGV-803 C2 console - cameras, telemetry, operator HUD"
 
 [dependencies]
 dioxus = { version = "0.7", features = [] }

@@ -1,4 +1,4 @@
-use crate::{AppState, Mode, Theme};
+use crate::{AppState, Conn, Mode};
 use dioxus::prelude::*;
 use serde_json::json;
 
@@ -7,24 +7,33 @@ pub fn Header() -> Element {
     let s = use_context::<AppState>();
     let estop = (s.estop)();
     let mode = (s.mode)();
-    let theme = (s.theme)();
     let link = (s.link)();
+    let conn = s.conn();
     let rf = s.telem.read().rf_dbm;
+    let vehicle = conn == Conn::Up && link.source == "vehicle";
 
-    let (rf_cls, rf_txt) = if rf < -100.0 {
-        ("chip crit", "RF LINK: LOST")
-    } else if rf < -85.0 {
-        ("chip warn", "RF LINK: WEAK")
-    } else {
-        ("chip ok", "RF LINK: GOOD")
+    let (be_cls, be_txt) = match conn {
+        Conn::Up => ("chip ok", "BACKEND: CONNECTED"),
+        Conn::Lost => ("chip crit", "BACKEND: LINK LOST"),
+        Conn::NoLink => ("chip crit", "BACKEND NOT CONNECTED"),
+        Conn::Starting => ("chip warn", "BACKEND: CONNECTING"),
     };
-    let (data_cls, data_txt) = match (link.up, link.source.as_str()) {
-        (false, _) if !link.err.is_empty() => ("chip crit", "DATA: NO LINK"),
-        (false, _) => ("chip warn", "DATA: LOCAL SIM"),
-        (true, "vehicle") => ("chip ok", "DATA: VEHICLE"),
-        (true, "stale") => ("chip crit", "DATA: VEHICLE STALE"),
-        (true, _) => ("chip warn", "DATA: BACKEND SIM"),
+    let (data_cls, data_txt) = match (conn, link.source.as_str()) {
+        (Conn::Up, "vehicle") => ("chip ok", "VEHICLE: LIVE"),
+        (Conn::Up, "stale") => ("chip crit", "VEHICLE: SILENT"),
+        (Conn::Up, _) => ("chip idle", "VEHICLE: NO DATA"),
+        (Conn::Lost, _) => ("chip crit", "VEHICLE: FROZEN"),
+        _ => ("chip idle", "VEHICLE: NO DATA"),
     };
+    // RF quality is reported by the vehicle: without live data there is nothing to say about it.
+    let (rf_cls, rf_txt) = match rf {
+        Some(r) if vehicle && r < -100.0 => ("chip crit", "RF: LOST"),
+        Some(r) if vehicle && r < -85.0 => ("chip warn", "RF: WEAK"),
+        Some(_) if vehicle => ("chip ok", "RF: GOOD"),
+        _ => ("chip idle", "RF: NO DATA"),
+    };
+    // a mode change needs a delivered command, and never moves the vehicle out of an E-STOP
+    let mode_locked = estop || conn != Conn::Up;
 
     rsx! {
         header { class: "hdr",
@@ -34,80 +43,49 @@ pub fn Header() -> Element {
                     path { d: "M9 15 L16 9 L23 15 M9 21 L16 15 L23 21", fill: "none", "stroke-width": "1.8" }
                 }
                 div { class: "brand-txt",
-                    h1 { "UGV-803 \u{201C}VAJRA\u{201D}" }
-                    p { "UNMANNED GROUND VEHICLE \u{00B7} COMMAND & CONTROL" }
+                    h1 { "KAVACH" }
+                    p { "UGV-803 \u{00B7} COMMAND & CONTROL" }
                 }
-            }
-
-            select { class: "unit-sel", aria_label: "Unit",
-                option { "UGV-803  \u{00B7}  CORPS OF ENGINEERS" }
-                option { "UGV-804  \u{00B7}  CORPS OF ENGINEERS" }
-                option { "UGV-811  \u{00B7}  RECON" }
             }
 
             div { class: "hdr-mid",
-                span { class: "{rf_cls}", i { class: "led" } "{rf_txt}" }
                 button {
-                    class: "{data_cls}",
-                    title: "Backend link - tap to configure",
+                    class: "{be_cls}",
+                    title: "Backend link \u{2014} tap to configure",
                     onclick: move |_| { let mut o = s.settings; o.set(true); },
                     i { class: "led" }
-                    "{data_txt}"
+                    "{be_txt}"
                 }
+                span { class: "{data_cls} hide-md", role: "status", i { class: "led" } "{data_txt}" }
+                span { class: "{rf_cls} hide-md", role: "status", i { class: "led" } "{rf_txt}" }
 
-                div { class: "seg mode-sw",
-                    button {
-                        class: if mode == Mode::ReconObs { "on" } else { "" },
-                        onclick: move |_| {
-                            let mut m = s.mode;
-                            m.set(Mode::ReconObs);
-                            s.send_cmd(json!({"cmd":"mode","mode":Mode::ReconObs.wire()}));
-                        },
-                        "RECON / OBS"
-                    }
-                    button {
-                        class: if mode == Mode::AutoPatrol { "on" } else { "" },
-                        onclick: move |_| {
-                            let mut m = s.mode;
-                            m.set(Mode::AutoPatrol);
-                            s.send_cmd(json!({"cmd":"mode","mode":Mode::AutoPatrol.wire()}));
-                        },
-                        "AUTO-PATROL"
+                div { class: if mode_locked { "seg mode-sw locked" } else { "seg mode-sw" }, role: "group", aria_label: "Vehicle mode",
+                    for (m , label) in [(Mode::ReconObs, "RECON / OBS"), (Mode::AutoPatrol, "AUTO-PATROL")] {
+                        button {
+                            class: if mode == m { "on" } else { "" },
+                            aria_pressed: mode == m,
+                            disabled: mode_locked,
+                            title: if estop { "Locked while E-STOP is latched" } else if conn != Conn::Up { "Needs the backend" } else { "" },
+                            onclick: move |_| {
+                                let mut v = s.mode;
+                                v.set(m);
+                                s.send_cmd(json!({"cmd":"mode","mode":m.wire()}));
+                            },
+                            "{label}"
+                        }
                     }
                 }
             }
 
             div { class: "hdr-r",
-                div { class: "theme-sw", role: "group", aria_label: "Theme",
-                    for t in Theme::ALL {
-                        button {
-                            class: if theme == t { "on" } else { "" },
-                            title: "{t.label()}",
-                            aria_label: "{t.label()}",
-                            onclick: move |_| s.set_theme(t),
-                            i { class: "sw {t.key()}" }
-                        }
-                    }
-                }
-                button {
-                    class: "icon-btn",
-                    title: "Console settings",
-                    aria_label: "Console settings",
-                    onclick: move |_| { let mut o = s.settings; o.set(true); },
-                    svg { "viewBox": "0 0 24 24", fill: "none", "stroke-width": "1.8",
-                        circle { cx: "12", cy: "12", r: "3.2" }
-                        path { d: "M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1" }
-                    }
-                }
+                // Latch only: a second tap (panic double-tap, glove bounce) can never release the stop.
+                // Release is a deliberate press-and-hold on the E-STOP banner.
+                // Sent as {"cmd":"estop","estop":true} on the WebSocket AND to the HUD control link.
                 button {
                     class: if estop { "estop-btn latched" } else { "estop-btn" },
                     aria_label: "Emergency stop",
-                    onclick: move |_| {
-                        let mut e = s.estop;
-                        let v = !e();
-                        e.set(v);
-                        s.send_cmd(json!({"cmd":"estop","latched":v}));
-                    },
+                    aria_pressed: estop,
+                    onclick: move |_| s.engage_estop(),
                     if estop { "E-STOP LATCHED" } else { "E-STOP" }
                 }
             }

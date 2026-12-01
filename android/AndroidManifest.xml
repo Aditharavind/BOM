@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  UGV C2 console - Android manifest (used verbatim by dx: Dioxus.toml -> android_manifest).
+  KAVACH C2 console - Android manifest (used verbatim by dx: Dioxus.toml -> android_manifest).
 
   Differences from the dx default, all needed in the field:
    * configChanges lists EVERY configuration change. The Rust/wry UI lives for the life of the
@@ -13,6 +13,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Operator HUD: USB serial to the transmitter / receiver board (USB-C OTG), controller rumble -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application android:hasCode="true" android:icon="@mipmap/ic_launcher"
         android:extractNativeLibs="true"

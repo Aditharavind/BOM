@@ -35,6 +35,11 @@ toml = "0.9"
 tower-http = { version = "0.6", features = ["cors", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
+sysinfo = "0.38"
+tracing-appender = "0.2"
+tracing-log = "0.2"
 
 [profile.release]
 opt-level = 3
