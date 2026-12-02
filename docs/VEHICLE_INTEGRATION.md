@@ -14,8 +14,9 @@ Swagger at `http://192.168.0.130:8088/swagger-ui/`.
 
 ## Quick start (Python)
 
-Copy [`tools/kavach_vehicle_link.py`](../tools/kavach_vehicle_link.py) into your project. It needs
-Python 3.8+ and nothing else.
+Copy [`tools/kavach_vehicle_link.py`](../tools/kavach_vehicle_link.py) into your project (also
+downloadable from the UGV: `http://192.168.0.130:7600`). It needs Python 3.8+ and nothing else.
+On the UGV computer itself use `KavachLink("127.0.0.1")`.
 
 ```python
 from kavach_vehicle_link import KavachLink
@@ -93,9 +94,11 @@ A vehicle-reported `"estop": true` latches the E-STOP on every console.
 
 ## Commands you receive
 
-To receive commands, tell the backend where to send them. Set `vehicle_cmd_addr = "<your-ip>:14561"`
-in its `config.toml`, then run `sudo systemctl restart kavach-backend` on the UGV. Commands are UDP
-JSON datagrams:
+**Software running on the UGV computer itself** gets them already: the backend sends to
+`127.0.0.1:14561`, so listen on UDP 14561 (and send telemetry to `127.0.0.1`).
+**Software on another board:** set `vehicle_cmd_addr = "<your-ip>:14561"` in
+`~/Adith/backend/config.toml` on the UGV, then run `sudo systemctl restart kavach-backend`.
+Commands are UDP JSON datagrams:
 
 ```json
 {"v":1,"type":"command","seq":22,"cmd":"estop","estop":true}

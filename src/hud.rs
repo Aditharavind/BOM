@@ -696,21 +696,21 @@ fn EstopButton(d: HudState, tall: bool) -> Element {
     let engaged = d.ctl.operator_estop || (s.estop)();
     let hold_s = d.settings.release_hold_ms as f32 / 1000.0;
     let p = (d.ctl.release_progress.clamp(0.0, 1.0) * 100.0) as i32;
+    let hold_ms = d.settings.release_hold_ms;
     rsx! {
         button {
             class: format!("kv-estop{}{}", if engaged { " engaged" } else { "" }, if tall { " tall" } else { "" }),
+            style: "--kv-hold:{hold_ms}ms",
+            // Engage here. The hold-to-release touch is handled in c2_link.js (no round trip through
+            // this UI): it starts the engine's hold at once and animates the fill locally.
             onpointerdown: move |_| {
                 if !engaged {
                     s.engage_estop();
-                } else {
-                    bridge_call("beginRelease()");
                 }
             },
-            onpointerup: move |_| bridge_call("endRelease()"),
-            onpointerleave: move |_| bridge_call("endRelease()"),
-            onpointercancel: move |_| bridge_call("endRelease()"),
             oncontextmenu: move |e| e.prevent_default(),
-            if engaged && p > 0 {
+            if engaged {
+                // width = the engine's progress (controller hold); a touch hold animates it in CSS
                 i { class: "kv-estop-fill", style: "width:{p}%" }
             }
             b { if engaged { "HOLD TO RELEASE" } else { "E-STOP" } }
@@ -1334,20 +1334,13 @@ fn ControllerSection(d: HudState) -> Element {
     let actions = all_actions(&d.settings);
     let no_estop = !d.settings.mapping.values().any(|a| a.kind == "ESTOP");
     rsx! {
-        SetTitle { t: "Input test", sub: "Move the sticks and press buttons to check what the tablet receives." }
-        div { class: "kv-card kv-input-test",
-            PadPreview { label: "LEFT", x: d.pad.lx, y: d.pad.ly }
-            PadPreview { label: "RIGHT", x: d.pad.rx, y: d.pad.ry }
-            div { class: "kv-axes",
-                LevelBar { label: "L2", value: (d.pad.l2 * 100.0) as i32, tone: "pri" }
-                LevelBar { label: "R2", value: (d.pad.r2 * 100.0) as i32, tone: "pri" }
-                span { class: "mono",
-                    "Pressed: "
-                    {
-                        let g: Vec<&str> = d.pad.pressed.iter().filter_map(|p| BUTTONS.iter().find(|b| b.id == p).map(|b| b.glyph)).collect();
-                        if g.is_empty() { "\u{2014}".to_string() } else { g.join(" ") }
-                    }
-                }
+        SetTitle { t: "How to use the controller", sub: "Live view: pressed buttons, triggers and sticks light up. Labels follow your current button assignments." }
+        div { class: "kv-card",
+            div { class: "kv-guide-wrap", ControllerGuide { d: d.clone() } }
+            div { class: "kv-guide-foot mono",
+                span { "L {d.pad.lx:+.2} {d.pad.ly:+.2}" }
+                span { "R {d.pad.rx:+.2} {d.pad.ry:+.2}" }
+                span { "L2 {(d.pad.l2 * 100.0) as i32}%  R2 {(d.pad.r2 * 100.0) as i32}%" }
                 if let Some(b) = d.pad.battery_pct { span { class: "dim", "Controller battery: {b}%" } }
             }
         }
@@ -1427,15 +1420,108 @@ fn scaled(x: f32, y: f32, dz: f32) -> (i32, i32) {
     (((x * k * 100.0) as i32).clamp(-100, 100), ((-y * k * 100.0) as i32).clamp(-100, 100))
 }
 
+// ------------------------------------------------------------------------------------------------
+// PS5 DualSense guide (EOD ControllerGuide.kt): a live drawing of the pad with a callout per control.
+
+/// One labelled control: button (None = stick), fixed text, glyph, position on the pad, label row, side.
+struct Callout {
+    button: Option<&'static str>,
+    fixed: Option<&'static str>,
+    glyph: &'static str,
+    px: f32,
+    py: f32,
+    ly: f32,
+    left: bool,
+}
+const fn co(button: Option<&'static str>, fixed: Option<&'static str>, glyph: &'static str, px: f32, py: f32, ly: f32, left: bool) -> Callout {
+    Callout { button, fixed, glyph, px, py, ly, left }
+}
+const CALLOUTS: &[Callout] = &[
+    co(Some("L2"), Some("Brake \u{00B7} hold at standstill = reverse"), "L2", 300.0, 81.0, 60.0, true),
+    co(Some("L1"), None, "L1", 300.0, 103.0, 95.0, true),
+    co(Some("CREATE"), None, "\u{29C9}", 430.0, 136.0, 130.0, true),
+    co(Some("DPAD_UP"), None, "\u{25B2}", 330.0, 176.0, 165.0, true),
+    co(Some("DPAD_LEFT"), None, "\u{25C0}", 306.0, 200.0, 200.0, true),
+    co(Some("DPAD_DOWN"), None, "\u{25BC}", 330.0, 224.0, 235.0, true),
+    co(Some("DPAD_RIGHT"), None, "\u{25B6}", 354.0, 200.0, 270.0, true),
+    co(None, Some("Direction \u{00B7} diagonals = arcs"), "L-stick", 420.0, 270.0, 305.0, true),
+    co(Some("L3"), None, "L3", 420.0, 300.0, 340.0, true),
+    co(Some("R2"), Some("Throttle \u{00B7} release = coast"), "R2", 700.0, 81.0, 60.0, false),
+    co(Some("R1"), None, "R1", 700.0, 103.0, 95.0, false),
+    co(Some("OPTIONS"), None, "\u{2630}", 570.0, 136.0, 130.0, false),
+    co(Some("TRIANGLE"), None, "\u{25B3}", 670.0, 168.0, 165.0, false),
+    co(Some("CIRCLE"), None, "\u{25CB}", 702.0, 200.0, 200.0, false),
+    co(Some("CROSS"), None, "\u{2715}", 670.0, 232.0, 235.0, false),
+    co(Some("SQUARE"), None, "\u{25A1}", 638.0, 200.0, 270.0, false),
+    co(None, Some("Camera pan / tilt (future)"), "R-stick", 580.0, 270.0, 305.0, false),
+    co(Some("R3"), None, "R3", 580.0, 300.0, 340.0, false),
+];
+
+const PAD_BODY: &str = "M360 112 L640 112 C700 112 740 140 755 200 C775 280 800 380 770 430 C745 465 690 455 670 410 \
+    C650 360 610 338 560 338 L440 338 C390 338 350 360 330 410 C310 455 255 465 230 430 C200 380 225 280 245 200 \
+    C260 140 300 112 360 112 Z";
+
 #[component]
-fn PadPreview(label: &'static str, x: f32, y: f32) -> Element {
+fn ControllerGuide(d: HudState) -> Element {
+    let pressed = |id: &str| d.pad.pressed.iter().any(|p| p == id);
+    let on = |id: &str| if pressed(id) { "ctl on" } else { "ctl" };
+    let pad = d.pad.clone();
+    let lvl = |v: f32| format!("{:.1}", 100.0 * v.clamp(0.0, 1.0));
     rsx! {
-        div { class: "kv-padprev",
-            svg { "viewBox": "-50 -50 100 100",
-                circle { r: "44", class: "ring" }
-                circle { cx: "{x * 44.0:.1}", cy: "{y * 44.0:.1}", r: "6", class: "dot" }
+        svg { class: "kv-guide", "viewBox": "-200 40 1400 430", "preserveAspectRatio": "xMidYMid meet",
+            path { class: "body", d: PAD_BODY }
+            // shoulders: triggers (fill = analog level) and bumpers
+            rect { class: "ctl", x: "300", y: "70", width: "100", height: "22", rx: "6" }
+            rect { class: "lvl", x: "300", y: "70", width: lvl(pad.l2), height: "22", rx: "6" }
+            rect { class: on("L1"), x: "295", y: "96", width: "110", height: "14", rx: "6" }
+            rect { class: "ctl", x: "600", y: "70", width: "100", height: "22", rx: "6" }
+            rect { class: "lvl", x: "600", y: "70", width: lvl(pad.r2), height: "22", rx: "6" }
+            rect { class: on("R1"), x: "595", y: "96", width: "110", height: "14", rx: "6" }
+            // touchpad, create / options, PS
+            rect { class: "pad-touch", x: "450", y: "122", width: "100", height: "72", rx: "10" }
+            rect { class: on("CREATE"), x: "424", y: "125", width: "12", height: "22", rx: "6" }
+            rect { class: on("OPTIONS"), x: "564", y: "125", width: "12", height: "22", rx: "6" }
+            circle { class: on("PS"), cx: "500", cy: "250", r: "10" }
+            // D-pad
+            for (id , ox , oy) in [("DPAD_UP", 0.0, -24.0), ("DPAD_DOWN", 0.0, 24.0), ("DPAD_LEFT", -24.0, 0.0), ("DPAD_RIGHT", 24.0, 0.0)] {
+                rect { key: "{id}", class: on(id), x: "{330.0 + ox - 11.0}", y: "{200.0 + oy - 11.0}", width: "22", height: "22", rx: "4" }
             }
-            span { class: "mono", "{label}  {x:+.2} {y:+.2}" }
+            // face buttons
+            for (id , glyph , cx , cy) in [("TRIANGLE", "\u{25B3}", 670.0, 168.0), ("CIRCLE", "\u{25CB}", 702.0, 200.0), ("CROSS", "\u{2715}", 670.0, 232.0), ("SQUARE", "\u{25A1}", 638.0, 200.0)] {
+                g { key: "{id}",
+                    circle { class: on(id), cx: "{cx}", cy: "{cy}", r: "14" }
+                    text { class: "face", x: "{cx}", y: "{cy}", "text-anchor": "middle", "dominant-baseline": "central", "{glyph}" }
+                }
+            }
+            // sticks (dot = live position)
+            for (id , cx , x , y) in [("L3", 420.0, pad.lx, pad.ly), ("R3", 580.0, pad.rx, pad.ry)] {
+                g { key: "{id}",
+                    circle { class: if pressed(id) { "stick on" } else { "stick" }, cx: "{cx}", cy: "270", r: "30" }
+                    circle { class: "stick-dot", cx: "{cx + x.clamp(-1.0, 1.0) * 18.0:.1}", cy: "{270.0 + y.clamp(-1.0, 1.0) * 18.0:.1}", r: "9" }
+                }
+            }
+            // callouts
+            for (i , c) in CALLOUTS.iter().enumerate() {
+                {
+                    let action = c.button.and_then(|b| d.settings.mapping.get(b));
+                    let text = c.fixed.map(String::from).unwrap_or_else(|| action_label(action, &d.settings));
+                    let active = c.button.map(|b| pressed(b)).unwrap_or(false);
+                    let tone = if active { "on" } else if c.fixed.is_some() { "fixed" } else if action.is_none() { "none" } else { "" };
+                    let ax = if c.left { 215.0 } else { 785.0 };
+                    let ex = (ax + c.px) / 2.0;
+                    let tx = if c.left { ax - 6.0 } else { ax + 6.0 };
+                    rsx! {
+                        g { key: "{i}", class: "co {tone}",
+                            polyline { points: "{ax},{c.ly} {ex},{c.ly} {c.px},{c.py}" }
+                            circle { cx: "{c.px}", cy: "{c.py}", r: "3" }
+                            text { x: "{tx}", y: "{c.ly}", "text-anchor": if c.left { "end" } else { "start" }, "dominant-baseline": "central",
+                                "{c.glyph}  {text}"
+                            }
+                        }
+                    }
+                }
+            }
+            text { class: "note", x: "500", y: "455", "text-anchor": "middle", "dominant-baseline": "central", "Touchpad and PS button: not used" }
         }
     }
 }

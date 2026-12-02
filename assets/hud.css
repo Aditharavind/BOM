@@ -123,7 +123,11 @@
 .kv-estop.engaged { background: color-mix(in srgb, var(--crit) 22%, var(--panel-2)); color: var(--crit); animation: kv-glow 1.4s ease-in-out infinite; }
 .kv-estop.engaged b { font-size: 16px; } .kv-estop.engaged span { color: var(--text); }
 .kv-estop.tall { min-height: 72px; width: 100%; }
-.kv-estop-fill { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--ok) 45%, transparent); }
+.kv-estop-fill { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--ok) 45%, transparent); transition: width 60ms linear; }
+.kv-estop { -webkit-user-select: none; user-select: none; }
+/* touch hold: the fill runs locally for the configured hold time (c2_link.js sets data-hold) */
+.kv-estop[data-hold] .kv-estop-fill { animation: kv-hold var(--kv-hold, 2000ms) linear forwards; }
+@keyframes kv-hold { from { width: 0; } to { width: 100%; } }
 @keyframes kv-glow { 50% { background: color-mix(in srgb, var(--crit) 36%, var(--panel-2)); } }
 
 /* tiles */
@@ -215,11 +219,7 @@
 .kv-card select { max-width: 320px; }
 .kv-card input[type="range"] { width: min(300px, 100%); accent-color: var(--accent); }
 .kv-card.kv-unlock-row { flex-direction: row; justify-content: space-evenly; }
-.kv-input-test { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 24px; }
 .kv-axes { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 8px; }
-.kv-padprev { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; }
-.kv-padprev svg { width: 110px; height: 110px; }
-.kv-padprev .ring { fill: none; stroke: var(--line); stroke-width: 2; } .kv-padprev .dot { fill: var(--kv-pri); }
 .kv-confirm { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--warn); border-radius: 8px; }
 
 /* narrow (portrait tablet / phone / split screen): stack and scroll */
@@ -240,3 +240,24 @@
   .kv-act, .kv-set-nav button { min-height: 44px; }
   .kv-key { min-height: 48px; min-width: 56px; }
 }
+
+/* PS5 DualSense guide (HUD settings) */
+.kv-guide { width: 100%; height: auto; aspect-ratio: 1400 / 430; display: block; }
+.kv-guide .body { fill: var(--panel); stroke: var(--line-2); stroke-width: 2; }
+.kv-guide .ctl, .kv-guide .pad-touch, .kv-guide .stick { fill: var(--panel-2); stroke: var(--line-2); stroke-width: 1.5; }
+.kv-guide .ctl.on { fill: var(--ok); }
+.kv-guide .stick.on { stroke: var(--ok); stroke-width: 3; }
+.kv-guide .lvl { fill: var(--ok); }
+.kv-guide .stick-dot { fill: var(--kv-pri); }
+.kv-guide text { font-family: var(--sans); font-size: 17px; fill: var(--text); }
+.kv-guide text.face { font-size: 15px; font-weight: 700; pointer-events: none; }
+.kv-guide text.note { fill: var(--dim); }
+.kv-guide .co polyline { fill: none; stroke: var(--line-2); stroke-width: 1.5; }
+.kv-guide .co circle { fill: var(--line-2); }
+.kv-guide .co.fixed text { fill: var(--kv-acc); }
+.kv-guide .co.none text { fill: var(--dim); }
+.kv-guide .co.on text { fill: var(--ok); font-weight: 700; }
+.kv-guide .co.on polyline { stroke: var(--ok); } .kv-guide .co.on circle { fill: var(--ok); }
+.kv-guide-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+@media (max-width: 760px) { .kv-guide { min-width: 720px; } } /* phones: readable, scroll sideways */
+.kv-guide-foot { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 11px; color: var(--text); }

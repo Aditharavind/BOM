@@ -104,6 +104,8 @@ pub async fn supervise(cam: Arc<Camera>) {
     }
 
     let mut announced_missing = false;
+    let mut usb2_stall = false; // last run produced no video because of a USB 2.0 link
+    let mut last_warned_usb2: Option<String> = None;
     loop {
         // 1) is the camera plugged in?
         let device = if c.test_pattern { None } else { c.resolve_device() };
@@ -119,6 +121,14 @@ pub async fn supervise(cam: Arc<Camera>) {
         }
         announced_missing = false;
         let dev = device.clone().unwrap_or_default();
+        // Intel RealSense (and other USB 3 cameras) enumerate on a USB 2.0 link but send no video.
+        let slow_link = crate::config::usb_speed(&dev).filter(|&s| s < 5000);
+        if slow_link.is_none() {
+            usb2_stall = false;
+        }
+        if let (Some(s), false) = (slow_link, usb2_stall) {
+            warn!(cam = c.id, device = %dev, "camera is on a USB 2.0 link ({s} Mbit/s) - USB 3 cameras need a USB 3 port and cable");
+        }
 
         // 2) start the encoder
         let mut cmd = if let Some(custom) = &c.cmd {
@@ -144,8 +154,11 @@ pub async fn supervise(cam: Arc<Camera>) {
                 Ok(())
             });
         }
-        cam.set_hw(HwState::Starting, format!("starting encoder on {}", if dev.is_empty() { "test pattern" } else { &dev }), &dev);
-        info!(cam = c.id, name = %c.name, device = %dev, port, "starting encoder");
+        if !usb2_stall {
+            // (after a USB 2.0 stall the error stays on screen while it retries)
+            cam.set_hw(HwState::Starting, format!("starting encoder on {}", if dev.is_empty() { "test pattern" } else { &dev }), &dev);
+            info!(cam = c.id, name = %c.name, device = %dev, port, "starting encoder");
+        }
 
         let mut child = match cmd.spawn() {
             Ok(ch) => ch,
@@ -191,7 +204,11 @@ pub async fn supervise(cam: Arc<Camera>) {
                         unplugged = true;
                         let _ = child.start_kill();
                     } else if started.elapsed() > Duration::from_secs(8) && cam.ms_since_packet() > 5000 {
-                        *last_err.lock().unwrap() = "encoder running but no video for 5 s (camera stalled)".into();
+                        usb2_stall = slow_link.is_some();
+                        *last_err.lock().unwrap() = match slow_link {
+                            Some(_) => "no video: camera is on a USB 2.0 link - plug it into a USB 3 port (blue) with a USB 3 cable".into(),
+                            None => "encoder running but no video for 5 s (camera stalled)".into(),
+                        };
                         let _ = child.start_kill();
                     }
                 }
@@ -212,7 +229,10 @@ pub async fn supervise(cam: Arc<Camera>) {
             if l.is_empty() { format!("encoder exited ({exit})") } else { l }
         };
         cam.set_hw(HwState::Error, why.clone(), &dev);
-        warn!(cam = c.id, "encoder stopped: {why} - restarting in 2 s");
+        if !usb2_stall || last_warned_usb2 != Some(dev.clone()) {
+            warn!(cam = c.id, "encoder stopped: {why} - restarting in 2 s");
+        }
+        last_warned_usb2 = usb2_stall.then(|| dev.clone()); // say it once, not every retry
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }

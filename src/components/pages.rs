@@ -130,6 +130,7 @@ pub fn LogsPage() -> Element {
     let mut level = use_signal(|| "INFO".to_string());
     let mut q = use_signal(String::new);
     let mut follow = use_signal(|| true);
+    let mut tab = use_signal(|| 0u8); // 0 = live, 1 = files on disk
     let base = s.link.read().base.clone();
     let rank = |l: &str| match l {
         "ERROR" => 0,
@@ -167,8 +168,15 @@ pub fn LogsPage() -> Element {
         section { class: "panel page logs-page",
             div { class: "sect-h",
                 span { class: "ttl", "BACKEND LOGS" }
-                span { class: "sub", "{n} SHOWN \u{00B7} {total} HELD \u{00B7} LIVE" }
+                div { class: "seg log-tabs",
+                    button { class: if tab() == 0 { "on" } else { "" }, onclick: move |_| tab.set(0), "LIVE" }
+                    button { class: if tab() == 1 { "on" } else { "" }, onclick: move |_| tab.set(1), "FILES & SERVICE EVENTS" }
+                }
+                span { class: "sub hide-sm", if tab() == 0 { "{n} SHOWN \u{00B7} {total} HELD \u{00B7} LIVE" } else { "KEPT 7 DAYS" } }
             }
+            if tab() == 1 {
+                LogFiles {}
+            } else {
             div { class: "log-bar",
                 div { class: "seg",
                     for l in ["ERROR", "WARN", "INFO", "DEBUG"] {
@@ -179,7 +187,6 @@ pub fn LogsPage() -> Element {
                 button { class: if follow() { "tgl on" } else { "tgl" }, onclick: move |_| follow.set(!follow()), if follow() { "FOLLOW ON" } else { "FOLLOW OFF" } }
                 button { class: "tgl", onclick: move |_| { let _ = document::eval("window.c2 && window.c2.logsBacklog(5000)"); }, "RELOAD" }
                 if !base.is_empty() {
-                    a { class: "tgl", href: "{base}/api/logs/files", target: "_blank", "LOG FILES" }
                     a { class: "tgl", href: "{base}/swagger-ui/", target: "_blank", "API DOCS" }
                 }
             }
@@ -196,7 +203,110 @@ pub fn LogsPage() -> Element {
                     }
                 }
             }
+            }
         }
+    }
+}
+
+#[derive(Clone, PartialEq, serde::Deserialize)]
+struct FileEntry {
+    name: String,
+    bytes: u64,
+}
+
+/// Log files on the backend computer (daily backend logs + service-events.log), readable on a
+/// phone: the last lines are fetched and shown in the page (no download needed).
+#[component]
+fn LogFiles() -> Element {
+    let s = use_context::<AppState>();
+    let mut files = use_signal(Vec::<FileEntry>::new);
+    let mut open = use_signal(|| None::<String>);
+    let mut text = use_signal(String::new);
+    let mut lines_n = use_signal(|| 500usize);
+    let mut busy = use_signal(|| false);
+    let base = s.link.read().base.clone();
+
+    let b1 = base.clone();
+    let refresh = move || {
+        let b = b1.clone();
+        spawn(async move {
+            let js = format!("return await (await fetch({}, {{cache:'no-store'}})).text();", serde_json::to_string(&format!("{b}/api/logs/files")).unwrap_or_default());
+            if let Ok(t) = document::eval(&js).join::<String>().await {
+                if let Ok(mut v) = serde_json::from_str::<Vec<FileEntry>>(&t) {
+                    // service events first, then newest day first
+                    v.sort_by_key(|f| (f.name != "service-events.log", std::cmp::Reverse(f.name.clone())));
+                    files.set(v);
+                }
+            }
+        });
+    };
+    let b2 = base.clone();
+    let load = move |name: String, n: usize| {
+        let b = b2.clone();
+        open.set(Some(name.clone()));
+        busy.set(true);
+        spawn(async move {
+            let url = format!("{b}/api/logs/files/{name}?tail={n}");
+            let js = format!("return await (await fetch({}, {{cache:'no-store'}})).text();", serde_json::to_string(&url).unwrap_or_default());
+            let t = document::eval(&js).join::<String>().await.unwrap_or_else(|e| format!("could not load: {e:?}"));
+            text.set(t);
+            busy.set(false);
+            let _ = document::eval("requestAnimationFrame(()=>{const e=document.getElementById('log-file-view'); if(e) e.scrollTop=e.scrollHeight;})");
+        });
+    };
+    let r0 = refresh.clone();
+    use_hook(move || r0());
+
+    if s.conn() != Conn::Up {
+        return rsx! { div { class: "log-empty", "Backend not connected." } };
+    }
+    let cur = open();
+    let mut load_more = load.clone();
+    let mut reload = load.clone();
+    rsx! {
+        div { class: "log-files",
+            div { class: "log-file-list",
+                for f in files() {
+                    {
+                        let name = f.name.clone();
+                        let mut ld = load.clone();
+                        let svc = f.name == "service-events.log";
+                        rsx! {
+                            button {
+                                key: "{f.name}",
+                                class: if cur.as_deref() == Some(f.name.as_str()) { "on" } else { "" },
+                                onclick: move |_| ld(name.clone(), lines_n()),
+                                b { if svc { "SERVICE EVENTS" } else { {f.name.trim_start_matches("kavach-backend.").trim_end_matches(".log").to_string()} } }
+                                span { if svc { "start / stop / kill \u{00B7} " } {fmt_size(f.bytes)} }
+                            }
+                        }
+                    }
+                }
+                button { class: "tgl", onclick: move |_| { let r = refresh.clone(); r() }, "REFRESH LIST" }
+            }
+            div { class: "log-file-pane",
+                if let Some(name) = cur.clone() {
+                    div { class: "log-bar",
+                        b { class: "log-file-name", "{name}" }
+                        span { class: "dim", if busy() { "loading\u{2026}" } else { "last {lines_n()} lines" } }
+                        button { class: "tgl", onclick: { let n2 = name.clone(); move |_| { lines_n.set(lines_n() * 4); load_more(n2.clone(), lines_n()) } }, "MORE" }
+                        button { class: "tgl", onclick: { let n3 = name.clone(); move |_| reload(n3.clone(), lines_n()) }, "RELOAD" }
+                        a { class: "tgl", href: "{base}/api/logs/files/{name}", target: "_blank", "DOWNLOAD" }
+                    }
+                    pre { id: "log-file-view", class: "log-file-view", "{text}" }
+                } else {
+                    div { class: "log-empty", "Pick a file. SERVICE EVENTS lists every start and stop of the backend service: how it ended (clean stop, killed, crashed, out of memory) and who stopped it." }
+                }
+            }
+        }
+    }
+}
+
+fn fmt_size(b: u64) -> String {
+    if b >= 1_048_576 {
+        format!("{:.1} MB", b as f64 / 1_048_576.0)
+    } else {
+        format!("{:.0} KB", (b as f64 / 1024.0).max(1.0))
     }
 }
 

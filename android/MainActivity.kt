@@ -1052,7 +1052,8 @@ class ControlEngine(private val tabletBattery: () -> Int?) {
             pad.refreshBattery()
             tabletBatteryPct = tabletBattery()
         }
-        if (++tickN % 2 == 0L) push(now)
+        // 10 Hz, 20 Hz while an E-stop release is being held (smooth progress for the controller hold)
+        if (++tickN % 2 == 0L || holdSource != 0) push(now)
     }
 
     private fun stick(x: Float, y: Float, dz: Float): Pair<Int, Int> {
@@ -1144,6 +1145,7 @@ class ControlEngine(private val tabletBattery: () -> Int?) {
         state = state.copy(operatorEstop = true, estopReason = reason, releaseProgress = 0f)
         updateDrive()
         sendCtlNow()
+        pushNow() // the UI shows it now, not on the next 100 ms push
         if (settings.value.rumbleOnEstop) pad.rumble(450)
         toast(if (reason == "CONSOLE") "E-STOP ENGAGED (console)" else "E-STOP ENGAGED", "ERROR")
     }
@@ -1153,6 +1155,7 @@ class ControlEngine(private val tabletBattery: () -> Int?) {
         if (!state.operatorEstop) return
         state = state.copy(operatorEstop = false, releaseProgress = 0f)
         sendCtlNow()
+        pushNow()
         if (settings.value.rumbleOnEstop) pad.rumble(120)
         toast(if (fromConsole) "E-stop released on the console: let go of R2 to re-arm drive" else "E-stop released: let go of R2 to re-arm drive", "OK")
     }
@@ -1246,6 +1249,8 @@ class ControlEngine(private val tabletBattery: () -> Int?) {
     }
 
     // ---------------------------------------------------------------- state -> UI
+
+    private fun pushNow() = push(SystemClock.elapsedRealtime())
 
     private fun push(now: Long) {
         val p = pusher ?: return

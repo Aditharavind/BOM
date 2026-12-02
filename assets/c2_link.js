@@ -262,6 +262,26 @@
   S.emit = (m) => dioxus.send(m);
   // KAVACH Android app: the operator HUD engine (USB board + controller) pushes its state here.
   window.__kvPush = (o) => { try { S.emit(Object.assign({ t: 'hud' }, typeof o === 'string' ? JSON.parse(o) : o)); } catch (_) {} };
+  // HUD E-STOP "hold to release": handled right here instead of through the Rust UI, so the hold
+  // starts on the engine the instant the finger lands and the fill animates locally (no 100 ms
+  // state-push round trip). The engine still times the hold and decides the release.
+  if (!window.__kvHoldWired) {
+    window.__kvHoldWired = true;
+    let held = null;
+    const end = () => {
+      if (!held) return;
+      delete held.dataset.hold; held = null;
+      try { window.KavachHud && window.KavachHud.endRelease(); } catch (_) {}
+    };
+    document.addEventListener('pointerdown', (e) => {
+      const b = e.target.closest && e.target.closest('.kv-estop.engaged');
+      if (!b || !window.KavachHud) return;
+      held = b; b.dataset.hold = '1';
+      try { b.setPointerCapture(e.pointerId); } catch (_) {}
+      try { window.KavachHud.beginRelease(); } catch (_) {}
+    }, true);
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) document.addEventListener(ev, end, true);
+  }
   S.emit({ t: 'prefs', theme: LS('c2_theme'), backend: normBase(LS('c2_backend')) || '' });
   S.timers.push(setInterval(tick, 1000), setInterval(pollStats, 1000));
   tick();

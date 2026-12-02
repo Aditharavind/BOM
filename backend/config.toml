@@ -48,8 +48,9 @@ default_speed_limit = 50            # % at backend start (operators change it: W
 #  and comes back by itself when the camera is plugged in again.
 # ----------------------------------------------------------------------------
 [logs]
-dir  = "logs"      # daily log files (30 kept); also GET /api/logs and the console's LOGS page
+dir  = "logs"      # daily log files; also GET /api/logs and the console's LOGS page
 ring = 5000        # lines kept in memory for the API
+keep_days = 7      # delete log files older than a week (the UGV also runs a nightly cron job)
 
 [[camera]]
 id = 0

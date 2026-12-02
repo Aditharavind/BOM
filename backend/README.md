@@ -34,7 +34,7 @@ are killed by the kernel if the backend dies (`PR_SET_PDEATHSIG`), so no orphan 
 ### Firewall (only if UFW is enabled)
 ```bash
 sudo ufw allow 8088/tcp           # console, API, WebSocket
-sudo ufw allow 7600/tcp           # APK download page (laptop only)
+sudo ufw allow 7600/tcp           # APK download page (laptop and UGV)
 sudo ufw allow 50000:50200/udp    # WebRTC video
 sudo ufw allow 14560/udp          # vehicle -> backend telemetry
 ```
@@ -60,7 +60,7 @@ from the browser.
 | `POST /api/control/estop` `speed` `ptz` `zoom` `mode` | the same, one endpoint per command |
 | `GET /api/system` | UGV computer: CPU (per core), load, memory, every temperature sensor, disks, network rates, GPU, backend process |
 | `GET /api/logs?after=&limit=&level=&q=` | backend log lines from memory |
-| `GET /api/logs/files`, `/api/logs/files/{name}` | daily log files on disk (30 kept), download |
+| `GET /api/logs/files`, `/api/logs/files/{name}?tail=N` | log files on disk (7 days kept) incl. `service-events.log`; whole file or last N lines |
 | `GET /api/operators` | connected consoles |
 | `GET /ws?client=<name>` | WebSocket, below |
 
@@ -115,7 +115,8 @@ first packet and `stale` once the vehicle is silent for `stale_ms` (the values a
 
 ## Cameras (`config.toml`)
 
-Cameras are selected by **USB serial + interface** (`usb_serial`, `usb_interface`), resolved through
+Cameras are selected by **USB serial + interface** (`usb_serial`, `usb_interface`), or by model
+(`usb_id = "8086:0b5c"`, also the fallback for a camera that hides its serial), resolved through
 sysfs before every encoder start, so they survive re-plugging and `/dev/videoN` renumbering.
 `v4l_index` picks the V4L2 node inside the interface (Intel RealSense D405 colour = 4, depth = 0,
 infrared = 2). `filter` adds an ffmpeg filter before encoding, e.g. `filter = "crop=iw/2:ih:0:0"`
@@ -132,15 +133,23 @@ Other encoders: `encoder = "nvenc" | "vaapi" | "qsv"`, or a fully custom `cmd` (
 pipeline on a Jetson) that sends H.264 RTP (PT 96) to `127.0.0.1:{rtp_port}`.
 
 ### Vehicle computer (ugv@192.168.0.130)
-[config.ugv.toml](config.ugv.toml) is the vehicle's config (ZED 2i + 2× RealSense D405), installed
+[config.ugv.toml](config.ugv.toml) is the vehicle's config (RealSense D455 + 2× D405), installed
 there as `~/Adith/backend/config.toml`. It also serves the web console from `~/Adith/backend/web`,
-so `http://192.168.0.130:8088` works in any browser. The backend runs as the systemd service
-`kavach-backend` (starts on boot, restarts on failure):
+so `http://192.168.0.130:8088` works in any browser, and the APK download page on
+`http://192.168.0.130:7600` (APK copied to `~/Adith/backend/dist/` by `tools/deploy_ugv.sh`). The backend runs as the systemd service
+`kavach-backend` (unit: [service/kavach-backend.service](service/kavach-backend.service); starts
+on boot, restarts 2 s after a crash or kill):
 ```bash
 sudo systemctl status kavach-backend          # state
+sudo systemctl stop | start | restart kavach-backend
+sudo systemctl kill -s KILL kavach-backend    # kill a hung backend (systemd starts it again)
 journalctl -u kavach-backend -f               # live log (also ~/Adith/backend/logs/ and the LOGS page)
-sudo systemctl restart kavach-backend         # after changing config.toml
+tail ~/Adith/backend/logs/service-events.log  # every start / stop: how it ended and who did it
 ```
+Every start and stop is recorded in `logs/service-events.log` by
+[service/kavach-service-event.sh](service/kavach-service-event.sh) (systemd `ExecStartPre` /
+`ExecStopPost`). Logs are kept 7 days (`[logs] keep_days`), plus a nightly cron job
+(`crontab -l`, line `kavach-logs`) that deletes log files older than 7 days.
 Update from the laptop: `rsync -az --exclude target/ --exclude config.toml --exclude logs/ backend/ ugv@192.168.0.130:Adith/backend/`
 and `rsync -az target/dx/ugv_c2/release/web/public/ ugv@192.168.0.130:Adith/backend/web/`,
 then on the vehicle `cd ~/Adith/backend && cargo build --release && sudo systemctl restart kavach-backend`.
@@ -169,7 +178,8 @@ src/peer.rs        WebRTC viewer sessions (H.264 only, mDNS-candidate fix, sessi
 src/video.rs       RTP ingest, GOP cache, per-camera stats
 src/pipeline.rs    ffmpeg command builder + supervisor
 src/system.rs      UGV computer health (sysinfo + thermal zones + GPU)
-src/logs.rs        log file (daily), in-memory ring, live log feed
+src/logs.rs        log file (daily, 7 kept), in-memory ring, live log feed
+service/           systemd unit + start/stop event logger (service-events.log)
 src/portal.rs      APK download page on :7600
 src/bin/telemetry_sender.rs   minimal Rust example of a vehicle-side sender
 ```

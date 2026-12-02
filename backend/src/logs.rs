@@ -139,7 +139,7 @@ impl<S: Subscriber> Layer<S> for RingLayer {
 }
 
 /// Sets up logging. Returns the file writer guard: keep it alive for the life of the process.
-pub fn init(dir: &str, ring_cap: usize) -> tracing_appender::non_blocking::WorkerGuard {
+pub fn init(dir: &str, ring_cap: usize, keep_days: usize) -> tracing_appender::non_blocking::WorkerGuard {
     let _ = std::fs::create_dir_all(dir);
     let (tx, _) = broadcast::channel(512);
     let hub = Arc::new(LogHub { ring: Mutex::new(VecDeque::with_capacity(ring_cap)), cap: ring_cap.max(100), seq: AtomicU64::new(0), tx, dir: dir.to_string() });
@@ -149,7 +149,7 @@ pub fn init(dir: &str, ring_cap: usize) -> tracing_appender::non_blocking::Worke
         .rotation(tracing_appender::rolling::Rotation::DAILY)
         .filename_prefix("kavach-backend")
         .filename_suffix("log")
-        .max_log_files(30)
+        .max_log_files(keep_days.max(1))
         .build(dir)
         .unwrap_or_else(|_| tracing_appender::rolling::daily(dir, "kavach-backend.log"));
     let (file_writer, guard) = tracing_appender::non_blocking(file);

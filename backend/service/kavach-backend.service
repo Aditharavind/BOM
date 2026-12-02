@@ -1,0 +1,29 @@
+# systemd unit for the KAVACH backend on the UGV computer.
+# Installed by tools/deploy_ugv.sh as /etc/systemd/system/kavach-backend.service
+#
+#   sudo systemctl status kavach-backend        state
+#   sudo systemctl stop | start | restart kavach-backend
+#   journalctl -u kavach-backend -f             live log
+#   tail -f ~/Adith/backend/logs/service-events.log   every start / stop: how and by whom
+[Unit]
+Description=KAVACH UGV C2 backend (camera streaming, telemetry, control, API)
+After=network-online.target
+Wants=network-online.target
+# keep restarting forever (no "start request repeated too quickly" give-up)
+StartLimitIntervalSec=0
+
+[Service]
+User=ugv
+SupplementaryGroups=video plugdev adm
+WorkingDirectory=/home/ugv/Adith/backend
+ExecStartPre=-/home/ugv/Adith/backend/service/kavach-service-event.sh start
+ExecStart=/home/ugv/Adith/backend/target/release/ugv_backend /home/ugv/Adith/backend/config.toml
+ExecStopPost=-/home/ugv/Adith/backend/service/kavach-service-event.sh stop
+Restart=always
+RestartSec=2
+# SIGTERM first (the backend logs it and stops its camera encoders), SIGKILL after 10 s
+TimeoutStopSec=10
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=multi-user.target

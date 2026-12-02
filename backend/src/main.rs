@@ -73,8 +73,19 @@ async fn main() -> Result<()> {
     let path = std::env::args().nth(1).unwrap_or_else(|| "config.toml".into());
     let loaded = config::Config::load(&path);
     let log_cfg = loaded.as_ref().map(|c| c.logs.clone()).unwrap_or_default();
-    let _log_guard = logs::init(&log_cfg.dir, log_cfg.ring);
-    info!("KAVACH backend v{} starting (config {path}, logs in {}/)", env!("CARGO_PKG_VERSION"), log_cfg.dir);
+    let _log_guard = logs::init(&log_cfg.dir, log_cfg.ring, log_cfg.keep_days);
+    info!(
+        "KAVACH backend v{} starting: pid {}, config {path}, logs in {}/ (kept {} days)",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        log_cfg.dir,
+        log_cfg.keep_days
+    );
+    // A crash is logged (file + console LOGS page) before the process dies.
+    std::panic::set_hook(Box::new(|p| {
+        tracing::error!("BACKEND CRASHED (panic): {p}");
+        eprintln!("BACKEND CRASHED (panic): {p}");
+    }));
 
     let cfg = match loaded {
         Ok(c) => c,
@@ -196,7 +207,7 @@ async fn main() -> Result<()> {
     }
     info!("backend on http://{}  (WebRTC media UDP {}-{})", cfg.server.http_bind, cfg.webrtc.udp_port_min, cfg.webrtc.udp_port_max);
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown_signal()).await?;
-    info!("shutting down (encoders are stopped with the backend)");
+    info!("backend stopped cleanly (camera encoders stopped with it)");
     Ok(())
 }
 
@@ -618,26 +629,40 @@ struct LogFile {
     bytes: u64,
 }
 
-/// Log files on disk (one per day, 30 days kept), newest first.
+/// Log files on disk, newest first: daily backend logs (7 days kept) and `service-events.log`
+/// (every service start / stop: how it ended and who stopped it).
 #[utoipa::path(get, path = "/api/logs/files", tag = "logs", responses((status = 200, body = Vec<LogFile>)))]
 async fn log_files() -> Json<Vec<LogFile>> {
     Json(logs::hub().files().into_iter().map(|(name, bytes)| LogFile { name, bytes }).collect())
 }
 
-/// Download one log file (plain text).
-#[utoipa::path(get, path = "/api/logs/files/{name}", tag = "logs", params(("name" = String, Path, description = "file name from /api/logs/files")),
+#[derive(Deserialize, IntoParams)]
+struct FileQuery {
+    /// Only the last N lines (for phones); omit for the whole file.
+    tail: Option<usize>,
+    /// `1` = show in the browser instead of downloading.
+    inline: Option<u8>,
+}
+
+/// One log file as plain text (whole file, or `?tail=N` last lines).
+#[utoipa::path(get, path = "/api/logs/files/{name}", tag = "logs", params(("name" = String, Path, description = "file name from /api/logs/files"), FileQuery),
     responses((status = 200, description = "text/plain log file", content_type = "text/plain"), (status = 404, description = "no such file")))]
-async fn log_file(Path(name): Path<String>) -> Result<Response, ApiError> {
+async fn log_file(Path(name): Path<String>, Query(q): Query<FileQuery>) -> Result<Response, ApiError> {
     let h = logs::hub();
     if !h.files().iter().any(|(n, _)| *n == name) {
         return Err(ApiError::not_found(format!("no log file {name:?}")));
     }
-    let body = tokio::fs::read(std::path::Path::new(&h.dir).join(&name)).await.map_err(|e| ApiError::not_found(e.to_string()))?;
-    Ok((
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))],
-        body,
-    )
-        .into_response())
+    let raw = tokio::fs::read(std::path::Path::new(&h.dir).join(&name)).await.map_err(|e| ApiError::not_found(e.to_string()))?;
+    let body = match q.tail {
+        Some(n) => {
+            let txt = String::from_utf8_lossy(&raw);
+            let lines: Vec<&str> = txt.lines().collect();
+            lines[lines.len().saturating_sub(n.max(1))..].join("\n").into_bytes()
+        }
+        None => raw,
+    };
+    let disp = if q.inline == Some(1) || q.tail.is_some() { "inline".to_string() } else { format!("attachment; filename=\"{name}\"") };
+    Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, disp)], body).into_response())
 }
 
 // ================================================================================================
@@ -794,17 +819,35 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Waits for a stop request and logs how the backend is being stopped.
+/// (SIGKILL / `kill -9` / out-of-memory cannot be caught: the service's stop hook records those,
+/// see backend/service/kavach-service-event.sh -> logs/service-events.log.)
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
     #[cfg(unix)]
-    let term = async {
-        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            s.recv().await;
+    let sig = |k: tokio::signal::unix::SignalKind| async move {
+        match tokio::signal::unix::signal(k) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
         }
     };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::SignalKind;
+        tokio::select! {
+            _ = ctrl_c => warn!("STOP: SIGINT received (Ctrl+C in the terminal) - shutting down"),
+            _ = sig(SignalKind::terminate()) => warn!("STOP: SIGTERM received (systemctl stop/restart, kill <pid>, or system shutdown) - shutting down"),
+            _ = sig(SignalKind::hangup()) => warn!("STOP: SIGHUP received (terminal closed) - shutting down"),
+            _ = sig(SignalKind::quit()) => warn!("STOP: SIGQUIT received - shutting down"),
+        }
+    }
     #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    {
+        ctrl_c.await;
+        warn!("STOP: Ctrl+C received - shutting down");
+    }
 }

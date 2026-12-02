@@ -10,7 +10,10 @@ http_bind = "0.0.0.0:8088"
 static_dir = "web"
 
 [portal]
-enabled = false             # the APK download page runs on the laptop, not on the vehicle
+# APK download page: tablets on this network open http://192.168.0.130:7600
+enabled = true
+bind    = "0.0.0.0:7600"
+apk     = "dist/kavach-c2.apk"  # copied here by tools/deploy_ugv.sh
 
 [webrtc]
 udp_port_min = 50000
@@ -22,7 +25,9 @@ ice_keepalive_ms    = 400
 
 [telemetry]
 udp_bind  = "0.0.0.0:14560"           # vehicle software -> backend (JSON datagrams)
-# vehicle_cmd_addr = "127.0.0.1:14561"  # backend -> vehicle software (commands + 5 Hz heartbeat)
+vehicle_cmd_addr = "127.0.0.1:14561"    # backend -> vehicle software (commands + 5 Hz heartbeat):
+                                        # software on this computer listens on UDP 14561
+                                        # (kavach_vehicle_link.py). Another board: put its IP here.
 hz           = 10
 heartbeat_hz = 5
 stale_ms     = 2000
@@ -32,36 +37,37 @@ default_speed_limit = 50            # % at backend start (operators change it: W
 #  Cameras, selected by USB serial (+ interface + V4L2 node index). List what is plugged in:
 #    for d in /sys/class/video4linux/video*; do echo "$d $(cat $d/name) index=$(cat $d/index) serial=$(cat $(readlink -f $d/device)/../serial 2>/dev/null)"; done
 #
-#  ZED 2i  : UVC side-by-side stereo, YUYV only. On USB 2.0 (it is on a USB 2.0 hub now) the only
-#            mode is 1344x376 @ 15; on a USB 3 port it offers 2560x720 @ 30/60 and 3840x1080 @ 30
-#            -> change size/fps/bitrate below. The crop keeps the LEFT eye.
-#            NB: every ZED 2i reports the same USB serial (OV0001); with several ZEDs select them
-#            by USB port with `device = "/dev/v4l/by-path/...-video-index0"` instead.
+#  Intel RealSense (D405 / D455) MUST be on a USB 3 port (blue) with a USB 3 cable. On a USB 2.0
+#  link it enumerates but sends NO video and hides its serial (the console then says so).
+#  D455    : colour stream = USB interface 3, node 0, YUYV 1280x720 @ 30 (interface 0 = depth / IR).
 #  D405    : colour stream = V4L2 node index 4 (0 = depth, 2 = infrared), YUYV 1280x720 @ 30.
 # ----------------------------------------------------------------------------
 [logs]
-dir  = "logs"      # daily log files (30 kept); also GET /api/logs and the console's LOGS page
+dir  = "logs"      # daily log files; also GET /api/logs and the console's LOGS page
 ring = 5000        # lines kept in memory for the API
+keep_days = 7      # delete log files older than a week (the UGV also runs a nightly cron job)
 
 [[camera]]
 id = 0
 name = "CAM 1"
-role = "FRONT ZED 2i"
-usb_serial = "OV0001"
-usb_interface = 0
+role = "FRONT D455"
+# Intel RealSense D455: colour sensor = USB interface 3, node 0 (interface 0 = depth / IR).
+# Selected by model id: on a USB 2.0 link a RealSense reports no serial (and sends no video).
+usb_id = "8086:0b5c"
+usb_interface = 3
 v4l_index = 0
 input_format = "yuyv422"
-size = "1344x376"
-fps = 15
-filter = "crop=iw/2:ih:0:0"
-bitrate_kbps = 1200
-gop = 15
+size = "1280x720"
+fps = 30
+bitrate_kbps = 2500
+gop = 30
 
 [[camera]]
 id = 1
 name = "CAM 2"
 role = "D405 260323071693"
 usb_serial = "260323071693"
+usb_id = "8086:0b5b"            # fallback while it hides its serial (USB 2.0 link)
 usb_interface = 0
 v4l_index = 4
 input_format = "yuyv422"

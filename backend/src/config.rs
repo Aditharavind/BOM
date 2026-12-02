@@ -55,14 +55,17 @@ impl Default for PortalCfg {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct LogsCfg {
-    /// Directory for the daily log files (relative to the working directory). 30 days are kept.
+    /// Directory for the daily log files (relative to the working directory).
     pub dir: String,
     /// Lines kept in memory for the API / console.
     pub ring: usize,
+    /// Daily log files are kept this many days, then deleted (by the backend at rotation; the
+    /// UGV also has a nightly cron job as a backstop).
+    pub keep_days: usize,
 }
 impl Default for LogsCfg {
     fn default() -> Self {
-        Self { dir: "logs".into(), ring: 5000 }
+        Self { dir: "logs".into(), ring: 5000, keep_days: 7 }
     }
 }
 
@@ -138,6 +141,10 @@ pub struct CameraCfg {
     /// Select the camera by USB serial number - the robust way: survives re-plugging, USB port
     /// changes and /dev/videoN renumbering. (`v4l2-ctl --list-devices` + sysfs show serials.)
     pub usb_serial: Option<String>,
+    /// USB vendor:product id (`lsusb`), e.g. `8086:0b5c` = RealSense D455. Alone it selects the
+    /// first camera of that model; with `usb_serial` it is the fallback for a camera that hides its
+    /// serial (Intel RealSense on a USB 2.0 link reports none).
+    pub usb_id: Option<String>,
     /// USB interface of the wanted sensor on that device (Orbbec Femto Bolt: 0 = colour, 2 = depth).
     pub usb_interface: u8,
     /// Which V4L2 node of that interface (sysfs `index`): 0 for most cameras; Intel RealSense
@@ -183,6 +190,7 @@ impl Default for CameraCfg {
             role: "".into(),
             enabled: true,
             usb_serial: None,
+            usb_id: None,
             usb_interface: 0,
             v4l_index: 0,
             device: None,
@@ -210,13 +218,13 @@ impl CameraCfg {
 
     /// Is any video source assigned to this channel?
     pub fn has_source(&self) -> bool {
-        self.test_pattern || self.usb_serial.is_some() || self.device.is_some()
+        self.test_pattern || self.usb_serial.is_some() || self.usb_id.is_some() || self.device.is_some()
     }
 
     /// Current V4L2 node of this camera, or None if it is not plugged in (re-evaluated every start).
     pub fn resolve_device(&self) -> Option<String> {
-        if let Some(serial) = &self.usb_serial {
-            return find_v4l_by_serial(serial, self.usb_interface, self.v4l_index);
+        if self.usb_serial.is_some() || self.usb_id.is_some() {
+            return find_v4l_usb(self.usb_serial.as_deref(), self.usb_id.as_deref(), self.usb_interface, self.v4l_index);
         }
         let dev = self.device.as_ref()?;
         std::path::Path::new(dev).exists().then(|| dev.clone())
@@ -224,9 +232,12 @@ impl CameraCfg {
 
     /// What is plugged in where, for messages: "Orbbec CL8F25300W8 (USB if 0)" / "/dev/video8".
     pub fn source_label(&self) -> String {
-        match (&self.usb_serial, &self.device) {
-            (Some(s), _) => format!("USB serial {s}, interface {}, node {}", self.usb_interface, self.v4l_index),
-            (None, Some(d)) => d.clone(),
+        let usb = |what: String| format!("{what}, interface {}, node {}", self.usb_interface, self.v4l_index);
+        match (&self.usb_serial, &self.usb_id, &self.device) {
+            (Some(s), Some(i), _) => usb(format!("USB serial {s} or id {i}")),
+            (Some(s), None, _) => usb(format!("USB serial {s}")),
+            (None, Some(i), _) => usb(format!("USB id {i}")),
+            (None, None, Some(d)) => d.clone(),
             _ if self.test_pattern => "test pattern".into(),
             _ => "no camera assigned".into(),
         }
@@ -237,10 +248,13 @@ fn read_trim(p: std::path::PathBuf) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
-/// sysfs walk: /sys/class/video4linux/videoN -> capture node (sysfs `index` == `index`) whose USB
-/// interface number and parent device serial match. Lowest videoN wins.
-pub fn find_v4l_by_serial(serial: &str, iface: u8, index: u8) -> Option<String> {
-    let mut hits: Vec<(u32, String)> = Vec::new();
+/// sysfs walk: /sys/class/video4linux/videoN -> capture node (sysfs `index` == `index`) on USB
+/// interface `iface` of the wanted device. A device matches by `serial`; or, when it reports no
+/// serial at all, by `usb_id` (vendor:product); or by `usb_id` alone when no serial is configured.
+/// Serial matches win over id matches, then the lowest videoN.
+pub fn find_v4l_usb(serial: Option<&str>, usb_id: Option<&str>, iface: u8, index: u8) -> Option<String> {
+    let want_id = usb_id.map(|i| i.trim().to_ascii_lowercase());
+    let mut hits: Vec<(u8, u32, String)> = Vec::new();
     for e in std::fs::read_dir("/sys/class/video4linux").ok()?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(num) = name.strip_prefix("video").and_then(|n| n.parse::<u32>().ok()) else { continue };
@@ -254,10 +268,29 @@ pub fn find_v4l_by_serial(serial: &str, iface: u8, index: u8) -> Option<String> 
             continue;
         }
         let Some(usb) = intf.parent() else { continue };
-        if read_trim(usb.join("serial")).as_deref() == Some(serial) {
-            hits.push((num, format!("/dev/{name}")));
-        }
+        let dev_serial = read_trim(usb.join("serial")).unwrap_or_default();
+        let dev_id = format!(
+            "{}:{}",
+            read_trim(usb.join("idVendor")).unwrap_or_default(),
+            read_trim(usb.join("idProduct")).unwrap_or_default()
+        )
+        .to_ascii_lowercase();
+        let id_ok = want_id.as_deref() == Some(dev_id.as_str());
+        let rank = match serial {
+            Some(s) if dev_serial == s => 0,
+            Some(_) if id_ok && dev_serial.is_empty() => 1,
+            None if id_ok => 1,
+            _ => continue,
+        };
+        hits.push((rank, num, format!("/dev/{name}")));
     }
     hits.sort();
-    hits.into_iter().next().map(|h| h.1)
+    hits.into_iter().next().map(|h| h.2)
+}
+
+/// USB link speed in Mbit/s (480 = USB 2.0, 5000+ = USB 3) of the device behind a /dev/videoN node.
+pub fn usb_speed(dev: &str) -> Option<u32> {
+    let name = std::path::Path::new(dev).file_name()?.to_string_lossy().to_string();
+    let intf = std::fs::canonicalize(format!("/sys/class/video4linux/{name}/device")).ok()?;
+    read_trim(intf.parent()?.join("speed"))?.parse::<f32>().ok().map(|s| s as u32)
 }

@@ -31,8 +31,11 @@ or from the command line:
 
 Send any subset of fields whenever you have new values (e.g. GNSS at 5-10 Hz, power at 1 Hz).
 Fields you never send are shown as "--" on the console. Units and all field names: FIELDS below and
-docs/VEHICLE_INTEGRATION.md. The backend must be told where to send commands:
-`vehicle_cmd_addr = "<vehicle-ip>:14561"` in its config.toml.
+docs/VEHICLE_INTEGRATION.md (also downloadable from http://192.168.0.130:7600).
+
+Running ON the UGV computer: use --host 127.0.0.1; commands arrive on UDP 14561 (the UGV backend's
+`vehicle_cmd_addr = "127.0.0.1:14561"`). On another board: --host 192.168.0.130, and set
+`vehicle_cmd_addr = "<that-board-ip>:14561"` in ~/Adith/backend/config.toml on the UGV.
 """
 
 import argparse
@@ -325,7 +328,11 @@ def main():
         link.start_listening()
         try:
             while True:
-                time.sleep(1)
+                time.sleep(2)
+                if link.link_ok:
+                    print(f"heartbeat OK: consoles={link.operators} estop={link.estop} speed_limit={link.speed_limit}%", flush=True)
+                else:
+                    print("no heartbeat from the backend (or no console connected)", flush=True)
         except KeyboardInterrupt:
             pass
     elif a.action == "demo":

@@ -29,16 +29,59 @@ Every page is shown in [Screenshots](#screenshots); every API endpoint is listed
 
 | Machine | What | Address |
 |---|---|---|
-| UGV computer `ugv@192.168.0.130` | backend + cameras (systemd `kavach-backend`), serves the web console | `http://192.168.0.130:8088` · API docs `http://192.168.0.130:8088/swagger-ui/` |
-| Laptop | `./run.sh`: APK download page for the tablets (and a backend for cameras plugged into the laptop) | `http://<laptop-ip>:7600` |
+| UGV computer `ugv@192.168.0.130` | backend + cameras (systemd `kavach-backend`), serves the web console and the APK download page | `http://192.168.0.130:8088` · API docs `http://192.168.0.130:8088/swagger-ui/` · APK `http://192.168.0.130:7600` |
+| Laptop | only to **build and deploy** (console, APK, `tools/deploy_ugv.sh`); nothing needs to run on it. `./run.sh` still runs a local backend for bench tests | — |
 | Tablet / phone | the **KAVACH C2** app (or a browser) | backend address `192.168.0.130` |
 
 Deploy or update the UGV from the laptop with `tools/deploy_ugv.sh`. It copies and builds the
-backend, copies the web console, and installs and restarts the service. ssh asks for the password.
+backend, copies the web console, installs and restarts the service and installs the log clean-up
+cron job. ssh asks for the password.
+
+## Backend service on the UGV
+
+The backend runs as the systemd service **`kavach-backend`**. It starts on boot and restarts itself
+2 s after a crash or kill. Log in with `ssh ugv@192.168.0.130`, then:
+
+| Task | Command |
+|---|---|
+| Is it running? | `sudo systemctl status kavach-backend` |
+| **Stop** (stays stopped until started) | `sudo systemctl stop kavach-backend` |
+| **Start** | `sudo systemctl start kavach-backend` |
+| **Restart** (e.g. after a config change) | `sudo systemctl restart kavach-backend` |
+| Don't start on boot / start on boot again | `sudo systemctl disable kavach-backend` / `sudo systemctl enable kavach-backend` |
+| **Kill** a hung backend (SIGKILL; systemd starts it again) | `sudo systemctl kill -s KILL kavach-backend` |
+| Kill it and keep it down | `sudo systemctl kill -s KILL kavach-backend && sudo systemctl stop kavach-backend` |
+| Live backend log | `journalctl -u kavach-backend -f` |
+| Log files | `ls ~/Adith/backend/logs/` and `tail -f ~/Adith/backend/logs/kavach-backend.$(date +%F).log` |
+| **Who stopped / killed it, and how** | `tail -n 30 ~/Adith/backend/logs/service-events.log` |
+| Log clean-up job | `crontab -l` (shows the `kavach-logs` line) |
+
+**Service events.** Every start and stop is written to `logs/service-events.log`: how it ended
+(clean stop, killed with SIGKILL, crashed, out of memory, error exit) and who did it (the
+`sudo` command and user, a plain `kill`, a system shutdown, or an automatic restart):
+
+```
+2026-12-02 10:57:12 IST  STOP   stopped cleanly (exit 0) - by: user "ugv" ran: /usr/bin/systemctl stop kavach-backend - stays stopped until: sudo systemctl start kavach-backend
+2026-12-02 10:59:38 IST  STOP   KILLED with SIGKILL (kill -9, or it did not stop within the timeout) - by: user "ugv" ran: /usr/bin/kill -9 8984 - systemd will restart it automatically
+2026-12-02 10:59:40 IST  START  started - automatic restart #2 by systemd
+```
+
+The backend itself also logs the signal it received (`STOP: SIGTERM received …`) and any crash.
+
+**Logs on the phone / tablet.** Open **LOGS** in the app:
+* **LIVE** shows the backend log as it happens, with level and text filters.
+* **FILES & SERVICE EVENTS** shows the last lines of any log file, including SERVICE EVENTS.
+
+The same files are available through the API: `GET /api/logs/files`,
+`GET /api/logs/files/service-events.log?tail=100`.
+
+**Log retention: one week.** The backend keeps 7 daily log files (`keep_days = 7` in
+`config.toml`). A cron job also runs every night at 03:30 and deletes any log file older than 7 days:
+`30 3 * * * find ~/Adith/backend/logs -type f -name "*.log" -mtime +7 -delete`.
 
 ## On a tablet or phone
 
-1. Open `http://<laptop-ip>:7600`, tap **DOWNLOAD APK** and install **KAVACH C2**. It installs as a
+1. Open `http://192.168.0.130:7600` (served by the UGV), tap **DOWNLOAD APK** and install **KAVACH C2**. It installs as a
    new app; uninstall the old VAJRA C2 app.
 2. Open it and tap **BACKEND** in the header (or **SETTINGS** in the side rail). Enter
    `192.168.0.130`, then **SAVE & CONNECT**.
@@ -156,8 +199,9 @@ for the screenshot; on the tablet it comes from the board and the DualSense.
 ![Operator HUD](docs/screenshots/operator-hud.png)
 
 ### Operator HUD: settings
-Controller input test, standby unlock practice, button mapping, drive, lights and commands, LoRa
-radio, safety.
+A live PS5 DualSense guide (pressed buttons, trigger levels and stick positions light up; each
+control is labelled with what it does under the current mapping), standby unlock practice, button
+mapping, drive, lights and commands, LoRa radio, safety.
 ![Operator HUD settings](docs/screenshots/hud-settings.png)
 
 ### UGV SYSTEM
@@ -243,8 +287,8 @@ Every control call answers with `{"type":"ack","cmd":"speed","ok":true,"detail":
 |---|---|---|
 | GET | `/api/system` | CPU (total, per core, load, clock, model), memory and swap, every temperature sensor and the hottest, GPU, disks, network rates per interface, the backend process |
 | GET | `/api/logs?after=&limit=&level=&q=` | Backend log lines from memory, newest last (`level` = minimum: error / warn / info / debug; `after` = only newer than this sequence number) |
-| GET | `/api/logs/files` | Daily log files on disk (30 days kept) |
-| GET | `/api/logs/files/{name}` | Download one log file |
+| GET | `/api/logs/files` | Log files on disk: daily backend logs (7 days kept) and `service-events.log` (every service start / stop: how and by whom) |
+| GET | `/api/logs/files/{name}?tail=N` | One log file as text: whole file (download), or only the last N lines |
 
 ### WebSocket `GET /ws?client=<name>`
 
@@ -277,23 +321,28 @@ Live data out, commands in. The current state is sent as soon as a client connec
 | backend → vehicle | UDP `vehicle_cmd_addr` (e.g. 14561) | commands (`estop`, `speed`, `ptz`, `zoom`, `mode`) + 5 Hz heartbeat `{"type":"heartbeat","operators":1,"estop":false,"speed_limit":50}` |
 | video | UDP 50000–50200 | WebRTC media to each viewer |
 
-Python client for the vehicle team: [tools/kavach_vehicle_link.py](tools/kavach_vehicle_link.py);
+Python client for the vehicle team: [tools/kavach_vehicle_link.py](tools/kavach_vehicle_link.py)
+(also downloadable from `http://192.168.0.130:7600`, with the integration guide);
 guide: [docs/VEHICLE_INTEGRATION.md](docs/VEHICLE_INTEGRATION.md).
 
 ## Cameras
 
-Configured per machine and picked by **USB serial number** (plus interface and V4L2 node), so
-re-plugging doesn't mix the channels up. The vehicle's config is
+Configured per machine and picked by **USB serial number** or **USB model id** (`usb_id`, e.g.
+`8086:0b5c`), plus interface and V4L2 node, so re-plugging doesn't mix the channels up. The vehicle's config is
 [backend/config.ugv.toml](backend/config.ugv.toml):
 
 | Channel | Camera | Stream |
 |---|---|---|
-| CAM 1 | ZED 2i (left eye of the stereo pair) | 672×376, 15 fps on USB 2.0 (more on a USB 3 port) |
+| CAM 1 | Intel RealSense D455 (`usb_id 8086:0b5c`), colour | 1280×720, 30 fps |
 | CAM 2 | Intel RealSense D405 `260323071693`, colour | 1280×720, 30 fps |
 | CAM 3 | Intel RealSense D405 `260323070282`, colour | 1280×720, 30 fps |
 
 A camera that is unplugged or not assigned shows **CAMERA DISCONNECTED** within about a second, and
 its video returns by itself when it is plugged in again.
+
+**RealSense cameras need a USB 3 port (blue) and a USB 3 cable.** On a USB 2.0 link they show up
+but send no video and hide their serial number; the console then shows *CAMERA ERROR: camera is on
+a USB 2.0 link*. Check with `lsusb -t` on the UGV: the camera must show `5000M`, not `480M`.
 
 ## Requirements
 

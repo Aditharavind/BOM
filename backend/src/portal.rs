@@ -1,4 +1,7 @@
-//! APK download portal:  http://<laptop-ip>:7600
+//! APK download portal:  http://<host>:7600 (the UGV computer, or a laptop)
+//!
+//! Also hands the vehicle-software teams their integration kit: the Python link script and the
+//! integration guide (copied next to the APK by tools/deploy_ugv.sh).
 //!
 //! Any phone / tablet on the same network opens that address, taps DOWNLOAD and installs the
 //! console. The page also tells the operator which backend address to enter in the app - derived
@@ -16,6 +19,11 @@ use std::sync::Arc;
 use tracing::info;
 
 pub const APK_NAME: &str = "kavach-c2.apk";
+/// Integration kit served next to the APK: (file name, content type).
+const KIT: &[(&str, &str)] = &[
+    ("kavach_vehicle_link.py", "text/x-python; charset=utf-8"),
+    ("VEHICLE_INTEGRATION.md", "text/markdown; charset=utf-8"),
+];
 
 #[derive(Clone)]
 struct Portal {
@@ -28,6 +36,7 @@ pub async fn run(cfg: PortalCfg, backend_port: u16) -> anyhow::Result<()> {
     let app = Router::new()
         .route("/", get(page))
         .route(&format!("/{APK_NAME}"), get(download))
+        .route("/kit/{name}", get(kit_file))
         .with_state(st);
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     let port = listener.local_addr()?.port();
@@ -88,7 +97,7 @@ async fn page(State(st): State<Portal>, headers: HeaderMap) -> Html<String> {
             format!(r#"<a class="btn" href="/{APK_NAME}" download>DOWNLOAD APK</a>"#),
         ),
         None => (
-            r#"<div class="warn">APK NOT BUILT YET &mdash; run <code>android/build_apk.sh</code> on the laptop.</div>"#.to_string(),
+            r#"<div class="warn">APK NOT BUILT YET &mdash; run <code>android/build_apk.sh</code> on the laptop, then <code>tools/deploy_ugv.sh</code>.</div>"#.to_string(),
             String::new(),
         ),
     };
@@ -110,6 +119,7 @@ h1 small{{display:block;font-size:11px;color:var(--dim);letter-spacing:.2em;font
 .kv b{{font-family:ui-monospace,Consolas,monospace;font-weight:600;text-align:right;word-break:break-all}}
 .sha{{font-size:11px}}
 .btn{{display:block;text-align:center;margin:16px 0 6px;padding:16px;background:var(--acc);color:#0b0e0a;font-weight:700;font-size:18px;letter-spacing:.16em;text-decoration:none}}
+.btn2{{display:block;margin:8px 0;padding:10px 12px;border:1px solid var(--acc);color:var(--acc);font-family:ui-monospace,Consolas,monospace;font-weight:600;text-decoration:none;word-break:break-all}}
 ol{{margin:8px 0 0 20px}} li{{margin:8px 0}}
 code{{font-family:ui-monospace,Consolas,monospace;background:#000;border:1px solid var(--line);padding:1px 6px;color:var(--acc);word-break:break-all}}
 .warn{{color:var(--warn);font-weight:700;letter-spacing:.06em;padding:8px 0}}
@@ -129,9 +139,34 @@ h2{{font-size:13px;letter-spacing:.18em;color:var(--dim);margin-top:16px;border-
 </ol>
 <h2>NO INSTALL NEEDED?</h2>
 <p style="margin-top:8px">Open <code>{backend}</code> in Chrome on the device to use the console in the browser.</p>
-<p style="margin-top:10px;color:var(--dim);font-size:12.5px">The device must be on the same network as this laptop. Video uses WebRTC over UDP ports 50000&ndash;50200.</p>
+<p style="margin-top:10px;color:var(--dim);font-size:12.5px">The device must be on the same network as this computer. Video uses WebRTC over UDP ports 50000&ndash;50200.</p>
+<h2>VEHICLE SOFTWARE TEAMS</h2>
+<p style="margin-top:8px">Send satellite / signal / power / thermal data to the console and receive the operators' commands (E-STOP, speed limit, pan / tilt / zoom). Python 3.8+, nothing to install.</p>
+<a class="btn2" href="/kit/kavach_vehicle_link.py" download>kavach_vehicle_link.py</a>
+<a class="btn2" href="/kit/VEHICLE_INTEGRATION.md" download>VEHICLE_INTEGRATION.md &mdash; every field, units, commands</a>
+<p style="margin-top:8px">Try it: <code>python3 kavach_vehicle_link.py --host {host} send --set batt_main=80</code><br>All endpoints: <code>{backend}/swagger-ui/</code></p>
 </div></div></body></html>"#
     ))
+}
+
+/// Integration kit file (whitelisted names only), from the APK's folder.
+async fn kit_file(State(st): State<Portal>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let Some((file, ctype)) = KIT.iter().find(|(f, _)| *f == name) else {
+        return (StatusCode::NOT_FOUND, "no such file").into_response();
+    };
+    let path = st.apk.parent().map(|d| d.join(file)).unwrap_or_else(|| PathBuf::from(file));
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, ctype.to_string()),
+                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, format!("{file} is not on this computer (tools/deploy_ugv.sh copies it)")).into_response(),
+    }
 }
 
 async fn download(State(st): State<Portal>) -> Response {
